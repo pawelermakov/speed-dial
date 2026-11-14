@@ -26,10 +26,24 @@ export function parseSettingsSyncMessage(value: unknown): IncomingSyncMessage | 
       return typeof message.value === 'string' && message.value.length <= 256
         ? { type: 'settings-sync', action: 'folder', value: message.value }
         : null;
-    case 'confirm':
-      return typeof message.value === 'boolean'
-        ? { type: 'settings-sync', action: 'confirm', value: message.value }
-        : null;
+    case 'confirm': {
+      const decision = message.value;
+      if (
+        !decision ||
+        typeof decision !== 'object' ||
+        !('transfer' in decision) ||
+        typeof decision.transfer !== 'boolean' ||
+        !('scope' in decision) ||
+        typeof decision.scope !== 'string' ||
+        !/^(?:[a-f0-9]{64}|signed-out|firefox-profile)$/.test(decision.scope)
+      )
+        return null;
+      return {
+        type: 'settings-sync',
+        action: 'confirm',
+        value: { transfer: decision.transfer, scope: decision.scope },
+      };
+    }
     default:
       return null;
   }

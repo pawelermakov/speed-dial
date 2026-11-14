@@ -361,8 +361,17 @@ export function useBackupDialog(
       );
     } catch (cause) {
       status.value = '';
-      error.value = message('backup.reset.errors.partial_failure', { error: errorMessage(cause) });
-      complete(message('backup.reset.result.incomplete'), true);
+      const failure = errorMessage(cause);
+      if (
+        typeof failure !== 'string' &&
+        'key' in failure &&
+        failure.key === 'backup.reset.errors.sync_account_changed'
+      ) {
+        error.value = failure;
+      } else {
+        error.value = message('backup.reset.errors.partial_failure', { error: failure });
+        complete(message('backup.reset.result.incomplete'), true);
+      }
     } finally {
       busy.value = false;
       await focus();

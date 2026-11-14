@@ -7,10 +7,15 @@ let db: DialDatabase, api: MockBookmarks, fixture: DialFixture;
 beforeEach(async () => {
   db = new DialDatabase('names-' + crypto.randomUUID());
   api = new MockBookmarks();
-  fixture = createDialFixture(db, { getValue: async () => null, setValue: async () => {} }, api, {
-    getValue: async () => 'other',
-    setValue: async () => {},
-  });
+  fixture = createDialFixture(
+    db,
+    {
+      getValue: async () => null,
+      prepareWrite: async () => ({ commit: async () => async () => {} }),
+    },
+    api,
+    { getValue: async () => 'other', setValue: async () => {} },
+  );
   await fixture.snapshots.initialize();
 });
 afterEach(async () => {

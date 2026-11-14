@@ -1,4 +1,5 @@
 import { defaults, type Settings } from '../entities/models';
+import type { BackgroundAsset } from '../../appearance';
 import type { SearchProviderId } from '../../search';
 import type { ISettingsService, SettingsServicePorts, SaveSettingsInput } from './interfaces';
 import { message, joinMessages } from '../../../common/i18n/messages';
@@ -12,7 +13,13 @@ export class SettingsService implements ISettingsService {
     return this.ports.sync;
   }
 
-  saveSettings = async ({ settings, background, rootId, replace = false }: SaveSettingsInput) => {
+  saveSettings = async ({
+    settings,
+    background,
+    rootId,
+    replace = false,
+    syncScope,
+  }: SaveSettingsInput) => {
     const next = this.ports.validate(settings);
     if (rootId !== undefined) await this.ports.source.folder(rootId);
     const previous = await this.ports.storage.getValue();
@@ -25,26 +32,25 @@ export class SettingsService implements ISettingsService {
     const settingsChanged = (Object.keys(defaults) as Array<keyof Settings>).some(
       (key) => next[key] !== previousSettings[key],
     );
-    const previousBackground =
-      background !== undefined ? await this.ports.background.readStored() : undefined;
-    let wroteSettings = false,
-      wroteBackground = false;
+    let previousBackground: BackgroundAsset | undefined;
+    let restoreSettings: (() => Promise<void>) | undefined;
+    let wroteBackground = false;
     try {
-      if (settingsChanged || replace) {
-        await this.ports.storage.setValue({ value: next }, replace);
-        wroteSettings = true;
-      }
+      const prepared =
+        settingsChanged || replace
+          ? await this.ports.storage.prepareWrite({ value: next }, replace, syncScope)
+          : undefined;
       if (background !== undefined) {
+        previousBackground = await this.ports.background.readStored();
         await this.ports.background.save(background);
         wroteBackground = true;
       }
+      restoreSettings = await prepared?.commit();
       // Commit the source last: failed writes cannot silently switch the root.
       if (rootId !== undefined) await this.ports.source.selectRoot(rootId);
     } catch (error) {
       const rollback = await Promise.allSettled([
-        wroteSettings
-          ? this.ports.storage.setValue(previous ?? { value: { ...defaults } })
-          : Promise.resolve(),
+        restoreSettings?.(),
         wroteBackground ? this.ports.background.restore(previousBackground) : Promise.resolve(),
       ]);
       const detail = rollback.some((result) => result.status === 'rejected')

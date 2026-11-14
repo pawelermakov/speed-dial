@@ -23,7 +23,7 @@ export interface BookmarksPort {
 }
 export interface RootPort {
   getValue(): Promise<string | null>;
-  setValue(value: string): Promise<void>;
+  setValue(value: string, explicit?: boolean): Promise<void>;
   watch?(callback: (id: string | null) => void | Promise<void>): () => void;
 }
 

@@ -9,7 +9,7 @@ export function createSettingsModule(ports: Omit<SettingsServicePorts, 'sync'>) 
       request: async () => {},
       getValue: async () => null,
       watch: () => () => {},
-      getStatus: async () => ({ status: 'unavailable', email: '' }),
+      getStatus: async () => ({ status: 'unavailable', email: '', scope: 'firefox-profile' }),
     },
   });
 }

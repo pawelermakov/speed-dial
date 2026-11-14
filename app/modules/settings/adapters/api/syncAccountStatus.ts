@@ -13,43 +13,32 @@ async function profile(api: AccountStatusApi) {
   return api.identity.getProfileUserInfo({ accountStatus: 'SYNC' });
 }
 
-export async function syncAccountScope(
-  api: AccountStatusApi,
-  firefox = import.meta.env.BROWSER === 'firefox',
-): Promise<string | null> {
-  if (firefox) return 'firefox-profile';
-  try {
-    const info = await profile(api);
-    if (typeof info?.id !== 'string') return null;
-    if (!info.id) return 'signed-out';
-    const digest = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode('speed-dial-sync:' + info.id),
-    );
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join(
-      '',
-    );
-  } catch {
-    return null;
-  }
-}
-
 export async function syncStatus(
   api: AccountStatusApi,
   firefox = import.meta.env.BROWSER === 'firefox',
 ): Promise<SyncInfo> {
-  if (firefox) return { status: 'unavailable', email: '' };
+  if (firefox) return { status: 'unavailable', email: '', scope: 'firefox-profile' };
   try {
     const info = await profile(api);
-    if (typeof info?.id !== 'string') return { status: 'unknown', email: '' };
-    return info.id
-      ? {
-          status: 'enabled',
-          email:
-            typeof info.email === 'string' && info.email.length <= 254 ? info.email.trim() : '',
-        }
-      : { status: 'disabled', email: '' };
+    if (typeof info?.id === 'string') {
+      if (!info.id) return { status: 'disabled', email: '', scope: 'signed-out' };
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode('speed-dial-sync:' + info.id),
+      );
+      const scope = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      const email =
+        typeof info.email === 'string' && info.email.length <= 254 ? info.email.trim() : '';
+      return { status: 'enabled', email, scope };
+    }
   } catch {
-    return { status: 'unknown', email: '' };
+    // Identity can be unavailable while the browser changes accounts.
   }
+  return { status: 'unknown', email: '', scope: null };
+}
+
+export async function syncAccountScope(api: AccountStatusApi, firefox?: boolean) {
+  return (await syncStatus(api, firefox)).scope;
 }

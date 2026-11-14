@@ -55,6 +55,7 @@ export const requiredCases = {
     'restart-and-local-confirmation',
     'portable-folder-delivery',
     'rename-delete-without-implicit-writes',
+    'account-bound-confirmation-and-recovery',
     'layout-360',
     'layout-1280',
     'memory-only-identity',

@@ -43,3 +43,4 @@ function createSettingsSync(api: SettingsBrowserApi, storage: BrowserStorage) {
 
 export * from './entities';
 export * from './services';
+export { syncAccountScope } from './adapters/api/syncAccountStatus';

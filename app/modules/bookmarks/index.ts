@@ -19,9 +19,10 @@ export function New(dependencies: {
   storage: BrowserStorage;
   presentation: BookmarkPresentation;
   lock: DataLock;
+  rootSelection: ConstructorParameters<typeof RootStorage>[1];
 }) {
   const { database, presentation, lock } = dependencies;
-  const root = new RootStorage(dependencies.storage);
+  const root = new RootStorage(dependencies.storage, dependencies.rootSelection);
   const faviconBlob = async (url: string, hint: string | undefined, signal: AbortSignal) => {
     const api = await import('./adapters/api/favicons');
     return api.faviconBlob(url, hint, signal);

@@ -16,9 +16,15 @@ describe('settings persistence ports', () => {
       const service = createSettingsModule({
         storage: {
           getValue: async () => stored,
-          setValue: async (value) => {
-            stored = value;
-          },
+          prepareWrite: async (value) => ({
+            commit: async () => {
+              const previous = stored;
+              stored = value;
+              return async () => {
+                stored = previous;
+              };
+            },
+          }),
         },
         background: {
           readStored: async () => background,
@@ -56,11 +62,17 @@ describe('settings persistence ports', () => {
   );
   it('merges a patch with the current stored values', async () => {
     let stored = { value: { ...defaults, space: 12 } };
-    const save = vi.fn(async (value: typeof stored) => {
-      stored = value;
-    });
+    const prepareWrite = vi.fn(async (value: typeof stored) => ({
+      commit: async () => {
+        const previous = stored;
+        stored = value;
+        return async () => {
+          stored = previous;
+        };
+      },
+    }));
     const service = createSettingsModule({
-      storage: { getValue: async () => stored, setValue: save },
+      storage: { getValue: async () => stored, prepareWrite },
       background: {
         readStored: async () => undefined,
         save: async () => {},

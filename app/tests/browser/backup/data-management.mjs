@@ -468,6 +468,156 @@ async function check(name, { exec, until, key, resize, shot }) {
   return backup;
 }
 
+async function checkInterruptedImport(driver, exec, until, backup) {
+  const retry = () =>
+    driver.evaluate(() =>
+      (globalThis.browser ?? chrome).runtime.sendMessage({
+        type: 'settings-sync',
+        action: 'retry',
+      }),
+    );
+  const readState = () =>
+    driver.evaluate(async () => {
+      const api = globalThis.browser ?? chrome;
+      const local = await api.storage.local.get([
+        'settings',
+        'settingsSyncOutbox.v1',
+        'settingsSyncUnassigned.v1',
+      ]);
+      const sync = await api.storage.sync.get('settings.v1.width');
+      return {
+        local: local.settings?.value.width,
+        sync: sync['settings.v1.width'],
+        pending: local['settingsSyncOutbox.v1'] ?? null,
+        unassigned: local['settingsSyncUnassigned.v1'] ?? null,
+      };
+    });
+  const original = { local: 72, sync: 72, pending: null, unassigned: null };
+  assert.equal((await retry())?.ok, true);
+  await driver.evaluate(() =>
+    (globalThis.browser ?? chrome).storage.sync.set({ 'settings.v1.width': 72 }),
+  );
+  await driver.poll(readState).toEqual(original);
+  await driver.reload();
+  await openData(exec, until);
+
+  const background = await driver.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 16;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#00ff00';
+    context.fillRect(0, 0, 16, 16);
+    return canvas.toDataURL('image/png');
+  });
+  assert.ok(backup.background);
+  assert.notEqual(background, backup.background);
+  await chooseBackup(exec, {
+    version: 3,
+    bookmarks: false,
+    entries: [],
+    settings: { ...backup.settings, width: 81 },
+    background,
+  });
+  await until('return !!document.querySelector(".import-summary");');
+  await driver.evaluate(() => {
+    const prototype = window.IDBObjectStore.prototype;
+    const put = prototype.put;
+    prototype.put = function (item, ...args) {
+      if (this.name === 'assets' && item?.key === 'background') {
+        window.document.documentElement.dataset.testBackgroundWritePaused = 'true';
+        // Leave the write pending until this page unloads.
+        return {};
+      }
+      return put.call(this, item, ...args);
+    };
+  });
+  await dataClick(exec, 'Импортировать');
+  await until('return document.documentElement.dataset.testBackgroundWritePaused === "true";');
+  const interrupted = await readState();
+
+  await driver.reload();
+  assert.equal((await retry())?.ok, true);
+  assert.deepEqual(await readState(), original);
+  assert.deepEqual(interrupted, original);
+  await openData(exec, until);
+  const restored = await captureBackup(exec, until);
+  assert.equal(restored.background, backup.background);
+}
+
+async function checkResetAccountChange(driver, exec, until, backup) {
+  const setAccount = (id) =>
+    driver.evaluate((id) => chrome.storage.local.set({ resetAccount: id }), id);
+  const mockIdentity = (api = globalThis.chrome) => {
+    api.permissions.contains = async () => true;
+    api.identity.getProfileUserInfo = async () => {
+      const { resetAccount } = await api.storage.local.get('resetAccount');
+      if (typeof window !== 'undefined') window.lastResetAccount = resetAccount;
+      return { id: resetAccount, email: resetAccount + '@example.invalid' };
+    };
+  };
+  const retry = () =>
+    driver.evaluate(() => chrome.runtime.sendMessage({ type: 'settings-sync', action: 'retry' }));
+  const readState = () =>
+    driver.evaluate(async () => ({
+      local: await chrome.storage.local.get([
+        'rootFolderId',
+        'settings',
+        'settingsSyncOutbox.v1',
+        'settingsSyncUnassigned.v1',
+      ]),
+      sync: await chrome.storage.sync.get(null),
+      bookmarks: await chrome.bookmarks.getTree(),
+    }));
+
+  await setAccount('reset-a');
+  await driver.evaluateBackground(mockIdentity);
+  await driver.evaluate(mockIdentity);
+  assert.equal((await retry())?.ok, true);
+  const original = await readState();
+  assert.equal(original.sync['settings.v1.width'], 72);
+  await dataClick(exec, 'Сбросить настройки и кэш');
+  await until(
+    'return document.querySelector(".data-management h3")?.textContent.includes("Сбросить");',
+  );
+  await driver.evaluate(() => {
+    void navigator.locks.request(
+      'speed-dial-data',
+      () =>
+        new Promise((release) => {
+          window.releaseResetLock = release;
+        }),
+    );
+  });
+  await until('return typeof window.releaseResetLock === "function";');
+  try {
+    await driver.evaluate(() => delete window.lastResetAccount);
+    await dataClick(exec, 'Сбросить');
+    await until('return window.lastResetAccount === "reset-a";');
+    await setAccount('reset-b');
+    await driver.evaluate(() => chrome.storage.sync.set({ 'settings.v1.width': 98 }));
+  } finally {
+    await driver.evaluate(() => window.releaseResetLock());
+  }
+
+  await until('return !!document.querySelector(".data-management [role=alert], .data-result");');
+  const dialogState = await exec(
+    'return {error:document.querySelector(".data-management [role=alert]")?.textContent.trim(),complete:!!document.querySelector(".data-result")};',
+  );
+  assert.equal((await retry())?.ok, true);
+  original.local.settings.value.width = 98;
+  original.sync['settings.v1.width'] = 98;
+  assert.deepEqual(await readState(), original);
+  assert.deepEqual(dialogState, {
+    error: 'Аккаунт Sync изменился или недоступен. Подтвердите сброс повторно.',
+    complete: false,
+  });
+
+  await dataClick(exec, 'Отмена');
+  const restored = await captureBackup(exec, until);
+  assert.equal(restored.background, backup.background);
+  assert.deepEqual(restored.entries, backup.entries);
+}
+
 await runSharedScenario('data-management', async (browser, driver) => {
   const { exec, click, download, shot, caseDone } = driver,
     ui = uiAssertions(driver);
@@ -554,6 +704,8 @@ await runSharedScenario('data-management', async (browser, driver) => {
       mixed.entries.filter((row) => nativeRows.some(({ title }) => title === row.title)),
       nativeRows,
     );
+    await checkInterruptedImport(fresh, freshExec, freshUntil, mixed);
+    if (browser === 'chrome') await checkResetAccountChange(fresh, freshExec, freshUntil, mixed);
   } finally {
     await fresh.close();
   }

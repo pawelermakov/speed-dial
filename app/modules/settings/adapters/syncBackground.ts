@@ -1,5 +1,6 @@
 import type { browser } from 'wxt/browser';
 import type { DataLock } from '../../../common/infrastructure/browser/interfaces';
+import { pendingRootKey } from '../../../common/helpers/rootSelection';
 import { SettingsSync } from '../services/sync';
 import { parseSettingsSyncMessage } from './api/syncMessages';
 import { syncAccountScope } from './api/syncAccountStatus';
@@ -41,8 +42,7 @@ export function startSettingsSync(api: typeof browser, lock: DataLock) {
           coordinator.changed();
           return;
         case 'folder':
-          if (typeof request.value === 'string' && request.value.length <= 256)
-            await coordinator.selectFolder(request.value);
+          await coordinator.resumeSelectedFolder();
           return;
         // Accept the flush before waiting for rate limiting. The background owns
         // the write, so a settings panel can close immediately after local save.
@@ -53,7 +53,9 @@ export function startSettingsSync(api: typeof browser, lock: DataLock) {
           await coordinator.retry();
           return;
         case 'confirm':
-          if (typeof request.value === 'boolean') await coordinator.confirmLocal(request.value);
+          if (await coordinator.confirmLocal(request.value))
+            void coordinator.flush().catch(() => {});
+          else await coordinator.retry();
           return;
       }
     };
@@ -66,6 +68,12 @@ export function startSettingsSync(api: typeof browser, lock: DataLock) {
     area,
   ) => {
     if (disposed) return;
+    if (area === 'local' && changes[pendingRootKey]?.newValue)
+      void ready
+        .then(() => {
+          if (!disposed) return coordinator.resumeSelectedFolder();
+        })
+        .catch(() => {});
     if (area === 'sync')
       void ready
         .then(() => {

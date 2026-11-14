@@ -1,12 +1,15 @@
 import { message } from '../../../common/i18n/messages';
+import { pendingRootKey, type PendingRootSelection } from '../../../common/helpers/rootSelection';
 import {
   lastKnownScopeKey,
   outboxKey,
   syncStateKey,
+  unassignedOutboxKey,
   type SettingsOutbox,
   type SyncState,
 } from '../entities/sync';
 import { defaults, type Settings } from '../entities/models';
+import type { SyncConfirmation } from '../entities/syncMessages';
 import {
   folderKey,
   settingKeys,
@@ -15,12 +18,14 @@ import {
   validSetting,
   storedSettings,
   readOutbox,
+  readUnassignedOutbox,
 } from '../schema';
 import {
   locateFolder,
   resolveFolder,
   validLocator,
   portableFolder,
+  type FolderLocator,
 } from '../../bookmarks/locators';
 import type { BookmarkNode } from '../../bookmarks';
 import { folderChoices } from '../../bookmarks/folders';
@@ -32,6 +37,40 @@ export interface StorageArea {
 }
 const lastWriteKey = 'settingsSyncLastWrite';
 const selectedSourceKey = 'settingsSyncSelectedSource.v1';
+const syncKeys = new Set([...settingKeys.map((key) => syncPrefix + key), folderKey]);
+function readPendingRoot(local: Record<string, unknown>) {
+  const selection = local[pendingRootKey] as Partial<PendingRootSelection> | undefined;
+  if (
+    selection &&
+    typeof selection.id === 'string' &&
+    selection.id === local.rootFolderId &&
+    typeof selection.token === 'string' &&
+    (selection.scope === null || typeof selection.scope === 'string')
+  )
+    return selection as PendingRootSelection;
+}
+
+function pendingFolder(id: string, scope: string): PendingRootSelection {
+  return { id, scope, token: crypto.randomUUID() };
+}
+
+type SelectedSource = { id: string; locator: FolderLocator; scope: string | null };
+
+function containsSourceChange(
+  nodes: BookmarkNode[],
+  sourceId: string,
+  changedId: string,
+  ancestorChanged = false,
+): boolean {
+  return nodes.some((node) => {
+    if (node.url || node.unmodifiable) return false;
+    const affected = ancestorChanged || node.id === changedId;
+    return node.id === sourceId
+      ? affected
+      : containsSourceChange(node.children ?? [], sourceId, changedId, affected);
+  });
+}
+
 function equal(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
   if (
@@ -62,19 +101,18 @@ export interface SyncPorts {
 /** One coordinator in the background, shared by all new-tab pages. Only
  * explicit local edits enter the outbox; applying remote data never echoes it. */
 export class SettingsSync {
-  private pending: Record<string, unknown> = {};
   private cloud: Record<string, unknown> = {};
+  private cloudReady = false;
   private timer?: ReturnType<typeof setTimeout>;
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
   private accountScope: string | null = null;
-  private selectedId: string | null = null;
-  private manualFolder = false;
-  private folderEpoch = 0;
+  private keepLocalFolder = false;
+  private offerMissingSettings = false;
   private lastWrite = 0;
   private flushing?: Promise<void>;
   private needsFlush = false;
-  private state: SyncState = { error: '', folder: '', confirm: false };
+  private state: SyncState = { error: '', folder: '', confirm: false, scope: null };
   private now: () => number;
   constructor(private ports: SyncPorts) {
     this.now = ports.now ?? Date.now;
@@ -85,34 +123,56 @@ export class SettingsSync {
     return result;
   }
   private async publish(patch: Partial<SyncState>) {
-    this.state = { ...this.state, ...patch };
-    await this.ports.local.set({ [syncStateKey]: this.state });
+    const state = { ...this.state, ...patch };
+    await this.ports.local.set({ [syncStateKey]: state });
+    this.state = state;
   }
   private settings(local: Record<string, unknown>): Settings {
     return storedSettings((local.settings as { value?: unknown } | undefined)?.value);
   }
-  private async apply(patch: Partial<Settings>, reconcile = false) {
+  private hasAllSettings() {
+    return settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key]));
+  }
+  private async apply(patch: Partial<Settings>, source: 'local' | 'snapshot' | 'event') {
     const epoch = this.epoch;
     return this.ports.lock(async () => {
-      const local = await this.ports.local.get(['settings', outboxKey, lastKnownScopeKey]);
+      const local = await this.ports.local.get(['settings', outboxKey, unassignedOutboxKey]);
       if (epoch !== this.epoch) return;
       const current = this.settings(local);
       const outbox = readOutbox(local[outboxKey]);
-      const scope = reconcile ? await this.ports.account() : this.accountScope;
-      if (epoch !== this.epoch || (reconcile && scope !== this.accountScope)) return;
-      const discard =
-        reconcile && outbox?.scope != null && scope !== null && outbox.scope !== scope;
-      const pending = discard ? null : outbox;
-      const next = { ...current, ...patch, ...pending?.patch };
+      const unassigned = readUnassignedOutbox(local[unassignedOutboxKey], outbox);
+      const scope = source === 'local' ? null : await this.verifiedScope(epoch);
+      if (source !== 'local' && !scope) return;
+      const foreign = scope !== null && outbox?.scope != null && outbox.scope !== scope;
+      const pending = foreign || outbox?.scope === null ? null : outbox;
+      const next = { ...current, ...patch, ...pending?.patch, ...unassigned?.patch };
       const changes: Record<string, unknown> = {};
       const raw = (local.settings as { value?: unknown } | undefined)?.value;
       if (!equal(local.settings ? raw : current, next)) changes.settings = { value: next };
-      if (discard) changes[outboxKey] = null;
-      if (reconcile && scope !== null && local[lastKnownScopeKey] !== scope)
-        changes[lastKnownScopeKey] = scope;
+      if (source === 'snapshot' && foreign) changes[outboxKey] = null;
       if (Object.keys(changes).length) await this.ports.local.set(changes);
-      return pending;
+      return { pending, unassigned };
     });
+  }
+  private async observeAccount(epoch: number, knownScope?: string | null) {
+    const scope = knownScope === undefined ? await this.ports.account() : knownScope;
+    if (epoch !== this.epoch) return false;
+    this.accountScope = scope;
+    if (scope !== null) {
+      await this.ports.lock(async () => {
+        const local = await this.ports.local.get([lastKnownScopeKey, selectedSourceKey]);
+        const previous = local[lastKnownScopeKey];
+        if (epoch !== this.epoch || previous === scope) return;
+        const memo = local[selectedSourceKey] as Partial<SelectedSource> | undefined;
+        await this.ports.local.set({
+          [lastKnownScopeKey]: scope,
+          ...(memo && (memo.scope === undefined ? previous : memo.scope) !== scope
+            ? { [selectedSourceKey]: null }
+            : {}),
+        });
+      });
+    }
+    return epoch === this.epoch;
   }
   private async acknowledge(outbox: SettingsOutbox, epoch: number) {
     await this.ports.lock(async () => {
@@ -126,16 +186,9 @@ export class SettingsSync {
       });
     });
   }
-  private enqueue(values: Record<string, unknown>) {
-    for (const [key, value] of Object.entries(values)) {
-      if (equal(this.cloud[key], value)) delete this.pending[key];
-      else this.pending[key] = value;
-    }
-    this.schedule();
-  }
   private schedule() {
     clearTimeout(this.timer);
-    if (!this.needsFlush && !Object.keys(this.pending).length) return;
+    if (!this.needsFlush) return;
     this.timer = setTimeout(
       () => {
         void this.flush().catch(() => {});
@@ -143,17 +196,119 @@ export class SettingsSync {
       Math.max(500, this.lastWrite + 2200 - this.now()),
     );
   }
-  private async failure(error?: unknown) {
+  private async failure(error?: unknown, status?: Pick<SyncState, 'confirm' | 'scope'>) {
     // Browser error strings may contain submitted data. Keep the public reason
     // bounded and free of account identifiers or user content.
     const quota = error instanceof Error && /quota|max_write|max_items/i.test(error.message);
     await this.publish({
+      ...status,
       error: message('sync.errors.saved_locally_retry', {
         error: quota
           ? message('sync.errors.quota_exceeded')
           : message('sync.errors.storage_unavailable'),
       }),
     });
+  }
+  private async pauseSync(error?: unknown) {
+    this.cloudReady = false;
+    await this.failure(error, { confirm: false, scope: null });
+  }
+  private async verifiedScope(epoch: number) {
+    const scope = await this.ports.account();
+    if (epoch !== this.epoch) return null;
+    if (scope !== null && scope === this.accountScope) return scope;
+    await this.pauseSync();
+    return null;
+  }
+  private async pendingRoot() {
+    return readPendingRoot(await this.ports.local.get(['rootFolderId', pendingRootKey]));
+  }
+  private async clearPendingRoot(selection: PendingRootSelection, epoch: number) {
+    await this.ports.lock(async () => {
+      const current = await this.pendingRoot();
+      if (epoch === this.epoch && current?.token === selection.token)
+        await this.ports.local.set({ [pendingRootKey]: null });
+    });
+  }
+  private async resumeFolder(epoch: number, schedulePending = true) {
+    const selection = await this.pendingRoot();
+    if (epoch !== this.epoch) return;
+    if (selection) {
+      if (
+        selection.scope !== null &&
+        this.accountScope !== null &&
+        selection.scope !== this.accountScope
+      ) {
+        await this.clearPendingRoot(selection, epoch);
+      } else {
+        this.keepLocalFolder = false;
+        if (selection.scope === null && this.accountScope !== null)
+          await this.publish({ confirm: true });
+        if (schedulePending && selection.scope === this.accountScope && this.accountScope !== null)
+          this.changed();
+        return;
+      }
+    }
+    if (epoch === this.epoch && !this.keepLocalFolder) await this.restoreFolder(epoch);
+  }
+  private async loadCloud(epoch: number, confirmMissing: boolean, schedulePending = true) {
+    if (!(await this.verifiedScope(epoch))) return;
+    const cloud = await this.ports.sync.get(null);
+    if (epoch !== this.epoch) return;
+    const remote = syncPatch(cloud);
+    const queued = await this.apply(remote, 'snapshot');
+    const root = await this.pendingRoot();
+    if (!queued || epoch !== this.epoch) return;
+    this.cloud = cloud;
+    this.cloudReady = true;
+    const { pending, unassigned } = queued;
+    this.offerMissingSettings =
+      (confirmMissing || !!pending) &&
+      settingKeys.some((key) => !(key in remote) && !(key in (pending?.patch ?? {})));
+    const hasPendingWrite = !!pending || root?.scope === this.accountScope;
+    await this.publish({
+      ...(!hasPendingWrite ? { error: '' } : {}),
+      confirm: !!unassigned || this.offerMissingSettings || root?.scope === null,
+      folder: '',
+      scope: this.accountScope,
+    });
+    if (epoch === this.epoch) await this.resumeFolder(epoch, schedulePending);
+    if (
+      schedulePending &&
+      epoch === this.epoch &&
+      this.cloudReady &&
+      pending?.scope === this.accountScope
+    )
+      this.changed();
+  }
+  private async ensureCloud(epoch: number, action: 'event' | 'flush' | 'retry') {
+    if (epoch !== this.epoch) return null;
+    const scope = await this.ports.account();
+    if (epoch !== this.epoch) return null;
+    if (scope === null) {
+      if (this.cloudReady || this.state.scope !== null || !this.state.error) await this.pauseSync();
+      return null;
+    }
+    const switched = scope !== this.accountScope;
+    if (!switched && this.cloudReady) {
+      if (action === 'retry') {
+        const values = await this.ports.sync.get(null);
+        // Include missing keys and keep the read and apply in the same queue turn.
+        await this.applyRemote(syncKeys, values, epoch);
+      }
+    } else {
+      if (switched) {
+        this.cloudReady = false;
+        this.keepLocalFolder = false;
+        this.offerMissingSettings = false;
+        await this.publish({ confirm: false, scope: null });
+        if (!(await this.observeAccount(epoch, scope))) return null;
+      }
+      const local = await this.ports.local.get(['settings']);
+      if (epoch !== this.epoch) return null;
+      await this.loadCloud(epoch, switched || !!local.settings, action !== 'flush');
+    }
+    return epoch === this.epoch && this.cloudReady ? scope : null;
   }
   initialize() {
     const epoch = this.epoch;
@@ -162,31 +317,21 @@ export class SettingsSync {
       const local = await this.ports.local.get(['settings', lastWriteKey, syncStateKey]);
       this.lastWrite =
         typeof local[lastWriteKey] === 'number' ? (local[lastWriteKey] as number) : 0;
-      this.accountScope = await this.ports.account();
-      if (epoch !== this.epoch) return;
+      this.state = {
+        ...this.state,
+        error: (local[syncStateKey] as SyncState | undefined)?.error ?? '',
+      };
       try {
-        await this.apply({});
+        if (!(await this.observeAccount(epoch))) return;
+        await this.apply({}, 'local');
         if (epoch !== this.epoch) return;
+        if (!(await this.verifiedScope(epoch))) return;
         // Retire the manually entered Mail.ru address from browser Sync as well.
         await this.ports.sync.remove?.(syncPrefix + 'email');
         if (epoch !== this.epoch) return;
-        this.cloud = await this.ports.sync.get(null);
-        if (epoch !== this.epoch) return;
-        const remote = syncPatch(this.cloud);
-        const pending = await this.apply(remote, true);
-        if (epoch !== this.epoch) return;
-        const missing = settingKeys.filter((key) => !(key in remote));
-        await this.publish({
-          error: pending ? ((local[syncStateKey] as SyncState | undefined)?.error ?? '') : '',
-          confirm:
-            pending?.scope === null || ((!!local.settings || !!pending) && missing.length > 0),
-        });
-        if (pending && (pending.scope === null || this.accountScope === null)) await this.failure();
-        if (pending?.scope === this.accountScope && this.accountScope !== null) this.changed();
-        if (epoch !== this.epoch) return;
-        if (this.cloud[folderKey] !== undefined) await this.restoreFolder();
+        await this.loadCloud(epoch, !!local.settings);
       } catch (error) {
-        await this.failure(error);
+        if (epoch === this.epoch) await this.pauseSync(error);
       }
     });
   }
@@ -200,111 +345,192 @@ export class SettingsSync {
     clearTimeout(this.timer);
     if (this.flushing) return this.flushing;
     const epoch = this.epoch;
-    let failed = false;
     const task = (async () => {
       const wait = this.lastWrite + 2200 - this.now();
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 2200)));
       await this.serial(async () => {
         if (epoch !== this.epoch) return;
+        this.needsFlush = false;
         try {
-          this.needsFlush = false;
-          const local = await this.ports.local.get([outboxKey]);
-          const scope = await this.ports.account();
-          if (epoch !== this.epoch) return;
+          const scope = await this.ensureCloud(epoch, 'flush').catch(async (error) => {
+            if (epoch === this.epoch) await this.pauseSync(error);
+            return null;
+          });
+          if (epoch !== this.epoch || scope === null) return;
+          // A composite settings operation can still restore its previous queue on failure.
+          const local = await this.ports.lock(() =>
+            this.ports.local.get([outboxKey, unassignedOutboxKey, 'rootFolderId', pendingRootKey]),
+          );
           const outbox = readOutbox(local[outboxKey]);
-          if (scope !== this.accountScope || scope === null || (outbox && outbox.scope !== scope)) {
-            if (outbox) await this.failure();
-            return;
+          const unassigned = readUnassignedOutbox(local[unassignedOutboxKey], outbox);
+          const root = readPendingRoot(local);
+          if (epoch !== this.epoch) return;
+          const batch: Record<string, unknown> = {};
+          let rootLocator: FolderLocator | null = null;
+          const scopedRoot = root?.scope === scope ? root : undefined;
+          let folderReadFailed = false;
+          if (scopedRoot) {
+            const tree = await this.ports.tree().catch(() => null);
+            if (epoch !== this.epoch) return;
+            if (tree) {
+              rootLocator = locateFolder(tree, scopedRoot.id);
+              if (rootLocator) batch[folderKey] = rootLocator;
+              else if (
+                !folderChoices(tree, (key) => key).some((choice) => choice.id === scopedRoot.id)
+              )
+                await this.clearPendingRoot(scopedRoot, epoch);
+            } else folderReadFailed = true;
           }
-          const batch = { ...this.pending };
-          if (outbox && scope !== null && outbox.scope === scope) {
+          const scopedOutbox = outbox?.scope === scope ? outbox : null;
+          if (scopedOutbox) {
             for (const key of settingKeys) {
-              const value = outbox.patch[key];
-              if (value !== undefined && !equal(this.cloud[syncPrefix + key], value))
-                batch[syncPrefix + key] = value;
+              const value = scopedOutbox.patch[key];
+              if (value !== undefined) batch[syncPrefix + key] = value;
             }
           }
-          if (Object.keys(batch).length) {
+          const keys = Object.keys(batch);
+          // Cached values can be older than a lost or delayed onChanged event.
+          // Only a fresh read or a successful write can acknowledge a local edit.
+          const stored = keys.some((key) => equal(batch[key], this.cloud[key]))
+            ? await this.ports.sync.get(keys)
+            : {};
+          if (scopedRoot && (await this.pendingRoot())?.token !== scopedRoot.token)
+            delete batch[folderKey];
+          if (epoch !== this.epoch) return;
+          const changes = Object.fromEntries(
+            Object.entries(batch).filter(([key, value]) => !equal(value, stored[key])),
+          );
+          const writing = Object.keys(changes).length > 0;
+          if (writing) {
             this.lastWrite = this.now();
             await this.ports.local.set({ [lastWriteKey]: this.lastWrite });
-            if (epoch !== this.epoch) return;
-            await this.ports.sync.set(batch);
           }
+          if (keys.length && !(await this.verifiedScope(epoch))) return;
           if (epoch !== this.epoch) return;
-          for (const key of Object.keys(this.pending))
-            if (equal(this.pending[key], batch[key])) delete this.pending[key];
+          if (writing) await this.ports.sync.set(changes);
+          if (epoch !== this.epoch) return;
           Object.assign(this.cloud, batch);
-          if (outbox && scope !== null && outbox.scope === scope)
-            await this.acknowledge(outbox, epoch);
-          if (epoch !== this.epoch || (!outbox && !Object.keys(batch).length)) return;
+          let savedFolder = false;
+          if (scopedRoot && rootLocator && folderKey in batch) {
+            const locator = rootLocator;
+            savedFolder = await this.ports.lock(async () => {
+              if ((await this.pendingRoot())?.token !== scopedRoot.token || epoch !== this.epoch)
+                return false;
+              await this.ports.local.set({
+                [selectedSourceKey]: { id: scopedRoot.id, locator, scope } satisfies SelectedSource,
+                [pendingRootKey]: null,
+              });
+              return true;
+            });
+          }
+          if (scopedOutbox) await this.acknowledge(scopedOutbox, epoch);
+          if (epoch !== this.epoch || (!outbox && !unassigned && !root)) return;
+          const pending = await this.pendingRoot();
+          if (epoch !== this.epoch) return;
+          if (this.hasAllSettings()) this.offerMissingSettings = false;
+          const confirm = !!unassigned || pending?.scope === null || this.offerMissingSettings;
+          if (scopedRoot && !rootLocator && pending?.token === scopedRoot.token) {
+            if (folderReadFailed)
+              await this.publish({
+                confirm,
+                error: message('sync.folder.check_failed'),
+                folder: message('sync.folder.selected_but_path_unavailable'),
+              });
+            else
+              await this.publish({
+                confirm,
+                error: '',
+                folder: message('sync.folder.path_unavailable'),
+              });
+            return;
+          }
           await this.publish({
             error: '',
-            ...(settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key]))
-              ? { confirm: false }
+            ...(savedFolder && rootLocator
+              ? {
+                  folder: portableFolder(rootLocator)
+                    ? ''
+                    : message('sync.folder.local_selection_required_elsewhere'),
+                }
               : {}),
+            confirm,
           });
         } catch (error) {
-          failed = true;
           if (epoch !== this.epoch) return;
           await this.failure(error);
-          // No error retry loop. Next explicit edit/check retries the outbox.
         }
       });
     })();
     this.flushing = task.finally(() => {
       this.flushing = undefined;
-      if (!failed) this.schedule();
+      // Only a change received after the attempted batch can schedule another write.
+      this.schedule();
     });
     return this.flushing;
   }
   remote(changes: Record<string, { newValue?: unknown }>) {
     const epoch = this.epoch;
-    return this.serial(() => this.applyRemote(changes, epoch));
-  }
-  private async applyRemote(changes: Record<string, { newValue?: unknown }>, epoch: number) {
-    if (epoch !== this.epoch) return;
-    const apply: Record<string, unknown> = {};
-    for (const [key, change] of Object.entries(changes)) {
-      if (key !== folderKey && !settingKeys.some((field) => syncPrefix + field === key)) continue;
-      if (equal(this.cloud[key], change.newValue)) continue;
-      this.cloud[key] = change.newValue;
-      if (change.newValue !== undefined) {
-        if (key === folderKey && !validLocator(change.newValue)) {
-          await this.publish({
-            get folder() {
-              return message('sync.folder.invalid_path');
-            },
-          });
-          continue;
-        }
-        if (
-          key !== folderKey &&
-          !validSetting(key.slice(syncPrefix.length) as keyof Settings, change.newValue)
-        )
-          continue;
+    const keys = Object.keys(changes).filter((key) => syncKeys.has(key));
+    if (!keys.length) return Promise.resolve();
+    return this.serial(async () => {
+      let values: Record<string, unknown>;
+      try {
+        if (!(await this.ensureCloud(epoch, 'event'))) return;
+        // Storage events have no account or revision. Read the affected keys
+        // when the event reaches the head of the queue.
+        values = await this.ports.sync.get(keys);
+      } catch (error) {
+        if (epoch === this.epoch) await this.pauseSync(error);
+        return;
       }
-      // Dirty settings win until acknowledged; storage.sync has no field revisions.
-      // Folder selection keeps its existing policy for incoming locator updates.
-      if (key === folderKey) delete this.pending[key];
-      apply[key] = change.newValue;
+      await this.applyRemote(keys, values, epoch);
+    });
+  }
+  private async applyRemote(
+    keys: Iterable<string>,
+    values: Record<string, unknown>,
+    epoch: number,
+  ) {
+    if (epoch !== this.epoch || !this.cloudReady) return;
+    const cloud = { ...this.cloud };
+    const updates: Record<string, unknown> = {};
+    for (const key of keys) {
+      if (!syncKeys.has(key) || equal(this.cloud[key], values[key])) continue;
+      const value = values[key];
+      if (value === undefined) delete cloud[key];
+      else cloud[key] = value;
+      updates[key] = value;
     }
-    const pending = await this.apply(syncPatch(apply));
-    if (epoch !== this.epoch) return;
-    if (
-      pending?.scope !== null &&
-      settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key]))
-    )
-      await this.publish({ confirm: false });
-    if (Object.hasOwn(apply, folderKey)) {
-      this.folderEpoch++;
-      this.selectedId = null;
-      this.manualFolder = false;
-      await this.restoreFolder();
+    const queued = await this.apply(syncPatch(updates), 'event');
+    const root = await this.pendingRoot();
+    if (!queued || epoch !== this.epoch) return;
+    this.cloud = cloud;
+    if (this.hasAllSettings()) this.offerMissingSettings = false;
+    const confirm = !!queued.unassigned || root?.scope === null || this.offerMissingSettings;
+    if (this.state.confirm !== confirm) await this.publish({ confirm });
+    if (epoch === this.epoch && Object.hasOwn(updates, folderKey)) {
+      if (updates[folderKey] !== undefined && !validLocator(updates[folderKey])) {
+        await this.publish({ folder: message('sync.folder.invalid_path') });
+      } else {
+        this.keepLocalFolder = false;
+        await this.resumeFolder(epoch);
+      }
     }
   }
-  private async restoreFolder() {
+  private async restoreFolder(epoch: number) {
+    if (!(await this.verifiedScope(epoch))) return;
+    const scope = this.accountScope;
+    if (scope === null) return;
     const value = this.cloud[folderKey];
-    if (value === undefined) return;
+    if (value === undefined) {
+      await this.ports.lock(async () => {
+        const local = await this.ports.local.get([selectedSourceKey]);
+        if (local[selectedSourceKey] && (await this.verifiedScope(epoch)))
+          await this.ports.local.set({ [selectedSourceKey]: null });
+      });
+      if (epoch === this.epoch && this.state.folder) await this.publish({ folder: '' });
+      return;
+    }
     if (!validLocator(value)) {
       await this.publish({
         get folder() {
@@ -313,13 +539,11 @@ export class SettingsSync {
       });
       return;
     }
-    const generation = this.folderEpoch,
-      epoch = this.epoch;
     let tree: BookmarkNode[];
     try {
       tree = await this.ports.tree();
     } catch {
-      if (generation === this.folderEpoch && epoch === this.epoch)
+      if (epoch === this.epoch)
         await this.publish({
           get folder() {
             return message('sync.folder.check_failed');
@@ -327,241 +551,238 @@ export class SettingsSync {
         });
       return;
     }
-    const id = resolveFolder(tree, value);
-    if (generation !== this.folderEpoch || epoch !== this.epoch) return;
-    if (!id) {
-      this.selectedId = null;
-      // Keep tracking a previously selected local ID on this device, without
-      // ever choosing a same-named local folder on another device.
-      if (value.anchor.syncing === false) {
-        const local = await this.ports.local.get(['rootFolderId']);
-        if (generation !== this.folderEpoch || epoch !== this.epoch) return;
-        if (
-          typeof local.rootFolderId === 'string' &&
-          equal(locateFolder(tree, local.rootFolderId), value)
-        )
-          this.selectedId = local.rootFolderId;
-      }
-      await this.publish({
-        folder: portableFolder(value)
-          ? message('sync.folder.waiting_for_browser', {
-              browser_name: value.anchor.browser === 'firefox' ? 'Firefox' : 'Chrome',
-            })
-          : message('sync.folder.local_not_portable'),
-      });
-      return;
-    }
-    await this.ports.lock(async () => {
-      if (generation !== this.folderEpoch || epoch !== this.epoch) return;
-      const local = await this.ports.local.get(['rootFolderId']);
-      await this.ports.local.set({
-        ...(local.rootFolderId !== id ? { rootFolderId: id } : {}),
-        [selectedSourceKey]: { id, locator: value },
-      });
-      this.selectedId = id;
-    });
-    await this.publish({
-      get folder() {
-        return message('sync.folder.restored');
-      },
-    });
-  }
-  selectFolder(id: string) {
-    const generation = ++this.folderEpoch,
-      epoch = this.epoch;
-    this.manualFolder = true;
-    delete this.pending[folderKey];
-    return this.serial(async () => {
-      if (generation === this.folderEpoch && epoch === this.epoch)
-        await this.selectFolderInternal(id);
-    });
-  }
-  private async selectFolderInternal(id: string) {
-    const generation = this.folderEpoch,
-      epoch = this.epoch;
-    this.selectedId = id;
-    let tree: BookmarkNode[];
-    try {
-      tree = await this.ports.tree();
-    } catch {
-      if (generation === this.folderEpoch && epoch === this.epoch)
-        await this.publish({
-          get folder() {
-            return message('sync.folder.selected_but_path_unavailable');
-          },
+    const status = await this.ports.lock(async () => {
+      const local = await this.ports.local.get([
+        'rootFolderId',
+        pendingRootKey,
+        selectedSourceKey,
+        lastKnownScopeKey,
+      ]);
+      if (epoch !== this.epoch || readPendingRoot(local) || !(await this.verifiedScope(epoch)))
+        return;
+      const localId = local.rootFolderId;
+      const memo = local[selectedSourceKey] as Partial<SelectedSource> | undefined;
+      const localLocator = typeof localId === 'string' ? locateFolder(tree, localId) : null;
+      // A reused Chrome path must not displace the original folder while a
+      // rename event or a retry is still pending.
+      if (
+        memo &&
+        (memo.scope === undefined ? local[lastKnownScopeKey] : memo.scope) === scope &&
+        memo.id === localId &&
+        localLocator &&
+        equal(memo.locator, value) &&
+        !equal(localLocator, value)
+      )
+        return;
+      const id = resolveFolder(tree, value);
+      // Track a local-only source on its original device without selecting a
+      // same-named folder on a fresh profile.
+      const sourceId =
+        id ??
+        (value.anchor.syncing === false && typeof localId === 'string' && equal(localLocator, value)
+          ? localId
+          : null);
+      if (sourceId)
+        await this.ports.local.set({
+          ...(id && localId !== id ? { rootFolderId: id } : {}),
+          [selectedSourceKey]: {
+            id: sourceId,
+            locator: value,
+            scope,
+          } satisfies SelectedSource,
         });
-      return;
-    }
-    const locator = locateFolder(tree, id);
-    if (generation !== this.folderEpoch || epoch !== this.epoch) return;
-    this.selectedId = id;
-    if (!locator) {
-      if (!folderChoices(tree, (key) => key).some((choice) => choice.id === id)) {
-        this.selectedId = null;
-        this.manualFolder = false;
-      }
-      await this.publish({
-        get folder() {
-          return message('sync.folder.path_unavailable');
-        },
-      });
-      return;
-    }
-    // Local evidence of an explicit/resolved source lets a cold MV3 worker
-    // recognize a subsequent native rename/move event. It never goes to sync.
-    await this.ports.local.set({ [selectedSourceKey]: { id, locator } });
-    if (generation !== this.folderEpoch || epoch !== this.epoch) return;
-    this.enqueue({ [folderKey]: locator });
-    await this.publish({
-      folder: portableFolder(locator)
-        ? ''
-        : message('sync.folder.local_selection_required_elsewhere'),
+      else if (memo && !equal(memo.locator, value))
+        await this.ports.local.set({ [selectedSourceKey]: null });
+      if (id) return message('sync.folder.restored');
+      return portableFolder(value)
+        ? message('sync.folder.waiting_for_browser', {
+            browser_name: value.anchor.browser === 'firefox' ? 'Firefox' : 'Chrome',
+          })
+        : message('sync.folder.local_not_portable');
+    });
+    if (epoch === this.epoch && status) await this.publish({ folder: status });
+  }
+  resumeSelectedFolder() {
+    const epoch = this.epoch;
+    return this.serial(async () => {
+      if (!(await this.pendingRoot()) || epoch !== this.epoch) return;
+      if (this.cloudReady && (await this.verifiedScope(epoch))) await this.resumeFolder(epoch);
+      else if (epoch === this.epoch) this.changed();
     });
   }
   bookmarksChanged(changedId?: string) {
-    const receivedEpoch = this.epoch;
+    const epoch = this.epoch;
     return this.serial(async () => {
-      if (receivedEpoch !== this.epoch) return;
-      if (!this.selectedId && changedId) {
-        const epoch = this.epoch,
-          generation = this.folderEpoch;
-        const local = await this.ports.local.get([selectedSourceKey, 'rootFolderId']);
-        const memo = local[selectedSourceKey] as { id?: unknown; locator?: unknown } | undefined;
-        if (
-          memo &&
-          typeof memo.id === 'string' &&
-          memo.id === local.rootFolderId &&
-          validLocator(memo.locator) &&
-          equal(memo.locator, this.cloud[folderKey])
-        ) {
-          const tree = await this.ports.tree();
-          const relevant = (nodes: BookmarkNode[], ancestor = false): boolean =>
-            nodes.some(
-              (node) =>
-                !node.url &&
-                !node.unmodifiable &&
-                (node.id === memo.id
-                  ? ancestor || node.id === changedId
-                  : relevant(node.children ?? [], ancestor || node.id === changedId)),
-            );
-          if (epoch !== this.epoch || generation !== this.folderEpoch) return;
-          if (relevant(tree)) this.selectedId = memo.id;
+      if (epoch !== this.epoch) return;
+      const cloudWasReady = this.cloudReady;
+      if (this.accountScope !== null) {
+        const scope = await this.ports.account();
+        if (epoch !== this.epoch) return;
+        if (scope !== this.accountScope) {
+          if (cloudWasReady) await this.pauseSync();
+          // Keep the native change bound to the previously verified source during an outage.
+          if (scope !== null || epoch !== this.epoch) return;
         }
       }
-      if (receivedEpoch !== this.epoch) return;
-      if (this.selectedId) await this.selectFolderInternal(this.selectedId);
-      else if (!this.manualFolder) await this.restoreFolder();
+      if (await this.pendingRoot()) {
+        if (this.cloudReady) await this.resumeFolder(epoch);
+        return;
+      }
+      if (epoch !== this.epoch || this.keepLocalFolder) return;
+      if (await this.queueSourceChange(epoch, changedId, cloudWasReady)) return;
+      if (epoch === this.epoch && this.cloudReady) await this.restoreFolder(epoch);
+    });
+  }
+  private queueSourceChange(epoch: number, changedId: string | undefined, checkCloud: boolean) {
+    return this.ports.lock(async () => {
+      const local = await this.ports.local.get([
+        'rootFolderId',
+        pendingRootKey,
+        selectedSourceKey,
+        lastKnownScopeKey,
+      ]);
+      const memo = local[selectedSourceKey] as Partial<SelectedSource> | undefined;
+      const scope = this.accountScope;
+      if (
+        epoch !== this.epoch ||
+        readPendingRoot(local) ||
+        scope === null ||
+        typeof memo?.id !== 'string' ||
+        memo.id !== local.rootFolderId ||
+        !validLocator(memo.locator) ||
+        (memo.scope === undefined
+          ? local[lastKnownScopeKey] !== scope || !equal(memo.locator, this.cloud[folderKey])
+          : memo.scope !== scope) ||
+        (checkCloud && !equal(memo.locator, this.cloud[folderKey]))
+      )
+        return false;
+      const tree = await this.ports.tree().catch(() => null);
+      if (!tree) return false;
+      const locator = locateFolder(tree, memo.id);
+      if (epoch !== this.epoch) return false;
+      if (!locator || equal(locator, memo.locator)) return true;
+      if (changedId && !containsSourceChange(tree, memo.id, changedId)) return true;
+      await this.ports.local.set({ [pendingRootKey]: pendingFolder(memo.id, scope) });
+      if (epoch === this.epoch && this.cloudReady) this.changed();
+      return true;
     });
   }
   /** Invalidate immediately, before queued getTree/storage promises can finish. */
   accountChanged() {
     this.epoch++;
-    this.folderEpoch++;
-    this.pending = {};
+    this.cloud = {};
+    this.cloudReady = false;
     this.needsFlush = false;
-    this.selectedId = null;
-    this.manualFolder = false;
+    this.keepLocalFolder = false;
+    this.offerMissingSettings = false;
     clearTimeout(this.timer);
     const epoch = this.epoch;
     return this.serial(async () => {
       if (epoch !== this.epoch) return;
-      this.accountScope = await this.ports.account();
-      if (epoch !== this.epoch) return;
       try {
-        await this.ports.local.set({ [selectedSourceKey]: null });
-        this.cloud = await this.ports.sync.get(null);
-        if (epoch !== this.epoch) return;
-        const remote = syncPatch(this.cloud);
-        const pending = await this.apply(remote, true);
-        if (epoch !== this.epoch) return;
-        await this.publish({
-          ...(!pending ? { error: '' } : {}),
-          confirm: pending?.scope === null || settingKeys.some((key) => !(key in remote)),
-          folder: '',
-        });
-        if (pending?.scope === this.accountScope && this.accountScope !== null) this.changed();
-        await this.restoreFolder();
+        await this.publish({ confirm: false, scope: null });
+        if (!(await this.observeAccount(epoch))) return;
+        await this.loadCloud(epoch, true);
       } catch (error) {
-        await this.failure(error);
+        if (epoch === this.epoch) await this.pauseSync(error);
       }
     });
   }
   async retry() {
     const epoch = this.epoch;
-    const current = await this.ports.account();
-    if (epoch !== this.epoch) return;
-    if (current === null && this.accountScope !== null) {
+    const scope = await this.serial(async () => {
+      try {
+        return await this.ensureCloud(epoch, 'retry');
+      } catch (error) {
+        if (epoch === this.epoch) await this.pauseSync(error);
+        return null;
+      }
+    });
+    if (scope !== null && epoch === this.epoch) {
+      await this.bookmarksChanged();
       await this.flush();
-      return;
     }
-    if (current !== this.accountScope) await this.accountChanged();
-    else {
-      await this.serial(async () => {
-        let values: Record<string, unknown>;
-        try {
-          values = await this.ports.sync.get(null);
-        } catch (error) {
-          await this.failure(error);
-          return;
-        }
-        // Apply the read in the same queue turn: a flush must not publish a newer
-        // local value between reading this snapshot and comparing it with cloud.
-        await this.applyRemote(
-          Object.fromEntries(Object.entries(values).map(([key, newValue]) => [key, { newValue }])),
-          epoch,
-        );
-      });
-      if (epoch !== this.epoch) return;
-    }
-    await this.bookmarksChanged();
-    await this.flush();
   }
-  confirmLocal(transfer: boolean) {
+  confirmLocal({ transfer, scope: expectedScope }: SyncConfirmation) {
     const epoch = this.epoch;
     return this.serial(async () => {
-      // Read again at the time of confirmation: late cloud data always wins.
+      // Read again so already synced fields keep their cloud values unless
+      // the user explicitly edited them on this device.
       try {
-        const scope = await this.ports.account();
-        if (epoch !== this.epoch) return;
-        if (scope === null || scope !== this.accountScope) {
-          await this.failure();
-          return;
-        }
+        const scope = await this.verifiedScope(epoch);
+        if (!scope || !this.cloudReady || scope !== expectedScope || scope !== this.state.scope)
+          return false;
         const remote = await this.ports.sync.get(null);
-        if (epoch !== this.epoch) return;
-        this.cloud = remote;
-        await this.ports.lock(async () => {
-          const stored = await this.ports.local.get(['settings', outboxKey]);
+        if (epoch !== this.epoch) return false;
+        const decision = await this.ports.lock(async () => {
+          const stored = await this.ports.local.get([
+            'settings',
+            outboxKey,
+            unassignedOutboxKey,
+            pendingRootKey,
+            'rootFolderId',
+          ]);
           const local = this.settings(stored);
-          if (epoch !== this.epoch) return;
+          if (!(await this.verifiedScope(epoch))) return;
           const patch = syncPatch(remote);
           const pending = readOutbox(stored[outboxKey]);
-          const upload: Partial<Settings> =
-            pending?.scope === null && transfer ? { ...pending.patch } : {};
-          for (const key of settingKeys)
-            if (!(key in patch))
+          const unassigned = readUnassignedOutbox(stored[unassignedOutboxKey], pending);
+          const root = readPendingRoot(stored);
+          const unassignedRoot = root?.scope === null;
+          const migrate = this.offerMissingSettings;
+          if (!migrate && !unassigned && !unassignedRoot) return;
+          const upload: Partial<Settings> = pending?.scope === scope ? { ...pending.patch } : {};
+          if (transfer) Object.assign(upload, unassigned?.patch);
+          for (const key of settingKeys) {
+            if (
+              !(key in patch) &&
+              !(key in upload) &&
+              (migrate || key in (unassigned?.patch ?? {}))
+            )
               Object.assign(upload, { [key]: transfer ? local[key] : defaults[key] });
+          }
+          const localId = stored.rootFolderId;
+          const initialRoot =
+            migrate &&
+            transfer &&
+            !root &&
+            remote[folderKey] === undefined &&
+            typeof localId === 'string'
+              ? pendingFolder(localId, scope)
+              : undefined;
           await this.ports.local.set({
             settings: { value: { ...local, ...patch, ...upload } },
             [outboxKey]: Object.keys(upload).length ? { scope, patch: upload } : null,
+            ...(unassigned ? { [unassignedOutboxKey]: null } : {}),
+            ...(unassignedRoot
+              ? {
+                  [pendingRootKey]: transfer ? { ...root, scope } : null,
+                  ...(!transfer ? { [selectedSourceKey]: null } : {}),
+                }
+              : initialRoot
+                ? { [pendingRootKey]: initialRoot }
+                : {}),
           });
+          return { declinedRoot: unassignedRoot && !transfer };
         });
-        if (epoch !== this.epoch) return;
+        if (epoch !== this.epoch || !decision) return false;
+        this.cloud = remote;
+        this.offerMissingSettings = false;
+        if (decision.declinedRoot) this.keepLocalFolder = true;
         this.changed();
-        if (transfer && remote[folderKey] === undefined) {
-          const stored = await this.ports.local.get(['rootFolderId']);
-          if (typeof stored.rootFolderId === 'string')
-            await this.selectFolderInternal(stored.rootFolderId);
-        }
-        await this.publish({ confirm: false });
+        const root = await this.pendingRoot();
+        if (epoch !== this.epoch) return false;
+        if (root) await this.resumeFolder(epoch);
+        if (epoch === this.epoch) await this.publish({ confirm: root?.scope === null });
+        return epoch === this.epoch;
       } catch (error) {
-        await this.failure(error);
+        if (epoch === this.epoch) await this.pauseSync(error);
+        return false;
       }
     });
   }
   dispose() {
     this.epoch++;
-    this.pending = {};
     this.needsFlush = false;
     clearTimeout(this.timer);
   }

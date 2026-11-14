@@ -124,10 +124,24 @@ await runSharedScenario('appearance', async (browser, driver) => {
       caseDone(`layout-${width}-${background}`);
     }
   await resize(640, 360);
-  await evaluate(() => {
-    document.documentElement.style.zoom = '2';
+  const zoom = (factor) =>
+    evaluate(async (value) => {
+      const api = globalThis.browser ?? chrome;
+      const tab = await api.tabs.getCurrent();
+      await api.tabs.setZoom(tab.id, value);
+      return api.tabs.getZoom(tab.id);
+    }, factor);
+  assert.equal(await zoom(2), 2);
+  await poll(() => evaluate(() => ({ width: innerWidth, height: innerHeight }))).toEqual({
+    width: 320,
+    height: 180,
   });
   await click(gear);
+  await ui.count('.settings-panel-enter-active', 0);
+  const bounds = await ui.rect('.settings');
+  const heading = await ui.rect('.settings-header h1, .settings-header h2');
+  assert.ok(bounds.x >= -1 && bounds.x + bounds.width <= 321);
+  assert.ok(heading.x >= bounds.x && heading.x + heading.width <= bounds.x + bounds.width + 1);
   const label = await ui.byText('.switch-control label', 'Показывать Mail.ru'),
     id = await ui.node(label, (e) => e.htmlFor),
     toggle = `input[id="${id}"]`;
@@ -136,6 +150,7 @@ await runSharedScenario('appearance', async (browser, driver) => {
   await shot('zoom-200');
   await click('button[aria-label="Закрыть настройки"]');
   await ui.count('.settings', 0);
+  assert.equal(await zoom(1), 1);
   caseDone('zoom-200');
   await media({ forcedColors: 'active', reducedMotion: 'reduce' });
   await key('Tab');

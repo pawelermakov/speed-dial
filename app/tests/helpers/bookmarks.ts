@@ -23,5 +23,12 @@ export function createBookmarksModule(dependencies: {
       root.watch?.(callback) ?? (() => {}),
   };
   const storage = { defineItem: () => item } as unknown as BrowserStorage;
-  return New({ ...ports, storage });
+  return New({
+    ...ports,
+    storage,
+    rootSelection: {
+      set: (values) => root.setValue(values.rootFolderId as string, true),
+      scope: async () => 'test-profile',
+    },
+  });
 }

@@ -9,6 +9,13 @@ describe('sync wire validation', () => {
     { type: 'settings-sync', action: 'patch', value: [] },
     { type: 'settings-sync', action: 'folder', value: 'x'.repeat(257) },
     { type: 'settings-sync', action: 'confirm', value: 'true' },
+    { type: 'settings-sync', action: 'confirm', value: true },
+    { type: 'settings-sync', action: 'confirm', value: { transfer: true } },
+    {
+      type: 'settings-sync',
+      action: 'confirm',
+      value: { transfer: true, scope: 'someone@example.invalid' },
+    },
   ])('rejects malformed input %j', (value) => {
     expect(parseSettingsSyncMessage(value)).toBeNull();
   });
@@ -25,9 +32,14 @@ describe('sync wire validation', () => {
         value: { width: 'bad', space: 12 },
       }),
     ).toEqual({ type: 'settings-sync', action: 'patch', value: { width: 'bad', space: 12 } });
-    expect(
-      parseSettingsSyncMessage({ type: 'settings-sync', action: 'confirm', value: false }),
-    ).toEqual({ type: 'settings-sync', action: 'confirm', value: false });
+    for (const scope of ['a'.repeat(64), 'signed-out', 'firefox-profile']) {
+      const decision = {
+        type: 'settings-sync',
+        action: 'confirm',
+        value: { scope, transfer: false },
+      };
+      expect(parseSettingsSyncMessage(decision)).toEqual(decision);
+    }
     expect(
       parseSettingsSyncMessage({ type: 'settings-sync', action: 'folder', value: 'root' }),
     ).toEqual({ type: 'settings-sync', action: 'folder', value: 'root' });

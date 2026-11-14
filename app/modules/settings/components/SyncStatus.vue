@@ -1,24 +1,31 @@
 <script setup lang="ts">
 import { useUiI18n } from '../../../common/i18n';
 
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import InfoTooltip from '../../../common/components/InfoTooltip.vue';
 import { ui } from '../../../common/ui/controls';
-import type { SyncStatus } from '../entities/sync';
+import type { SyncInfo, SyncState } from '../entities/sync';
 import { useSettingsServices } from '../context';
 const { sync } = useSettingsServices();
-import type { SyncState } from '../entities/sync';
 const { t: $t, formatMessage } = useUiI18n();
 
 defineProps<{ tooltipTarget?: string }>();
-const status = ref<SyncStatus>('unknown'),
-  checking = ref(false),
-  email = ref('');
+const account = ref<SyncInfo>({ status: 'unknown', email: '', scope: null });
+const status = computed(() => account.value.status);
+const email = computed(() => account.value.email);
+const checking = ref(false);
+const confirming = ref(false);
 const state = ref<SyncState | null>(null);
+let receivedState = false;
 const unwatch = sync.watch((value) => {
+  receivedState = true;
   state.value = value;
 });
 let generation = 0;
+const confirmationScope = computed(() => {
+  const scope = account.value.scope;
+  return state.value?.confirm && state.value.scope === scope ? scope : null;
+});
 const labels = {
   get enabled() {
     return $t('sync.status.enabled');
@@ -56,25 +63,43 @@ const icons = {
   unknown: 'circle-help',
   unavailable: 'circle-help',
 };
-async function check() {
+async function refreshAccount() {
   const current = ++generation;
-  checking.value = true;
   const next = await sync.getStatus();
-  if (current === generation) {
-    status.value = next.status;
-    email.value = next.email;
+  if (current === generation) account.value = next;
+}
+watch(
+  () => state.value?.scope,
+  (scope) => {
+    if (scope !== account.value.scope)
+      account.value = { status: 'unknown', email: '', scope: null };
+    void refreshAccount();
+  },
+);
+async function check() {
+  if (checking.value) return;
+  checking.value = true;
+  try {
+    await sync.request('retry');
+    await refreshAccount();
+  } finally {
+    checking.value = false;
   }
-  await sync.request('retry');
-  if (current === generation) checking.value = false;
 }
 async function confirm(transfer: boolean) {
-  await sync.request('confirm', transfer);
-  await sync.request('flush');
+  const scope = confirmationScope.value;
+  if (!scope || confirming.value || checking.value) return;
+  confirming.value = true;
+  try {
+    await sync.request('confirm', { transfer, scope });
+  } finally {
+    confirming.value = false;
+  }
 }
 onMounted(() => {
   void check();
   void sync.getValue().then((value) => {
-    state.value = value;
+    if (!receivedState) state.value = value;
   });
 });
 onUnmounted(() => {
@@ -152,12 +177,24 @@ onUnmounted(() => {
         <span class="ui-action-label">{{ $t('common.retry') }}</span>
       </button>
     </div>
-    <div v-if="state?.confirm" class="sync-notice ui-caption mt-3">
+    <div v-if="confirmationScope" :key="confirmationScope" class="sync-notice ui-caption mt-3">
       <p>{{ $t('sync.confirmation.description') }}</p>
       <div class="grid gap-2 mt-3">
-        <button type="button" class="sync-action" :class="ui.button" @click="confirm(true)">
+        <button
+          type="button"
+          class="sync-action"
+          :class="ui.button"
+          :disabled="checking || confirming"
+          @click="confirm(true)"
+        >
           <span class="ui-action-label">{{ $t('sync.confirmation.use_local') }}</span></button
-        ><button type="button" class="sync-action" :class="ui.button" @click="confirm(false)">
+        ><button
+          type="button"
+          class="sync-action"
+          :class="ui.button"
+          :disabled="checking || confirming"
+          @click="confirm(false)"
+        >
           <span class="ui-action-label">{{ $t('sync.confirmation.use_defaults') }}</span>
         </button>
       </div>

@@ -6,7 +6,7 @@ const createService = (transport: SyncTransportPort) =>
   new SettingsSyncService({
     transport,
     storage: { getValue: async () => null, watch: () => () => {} },
-    accountStatus: async () => ({ status: 'unavailable', email: '' }),
+    accountStatus: async () => ({ status: 'unavailable', email: '', scope: 'firefox-profile' }),
   });
 
 describe('per-application settings sync service', () => {

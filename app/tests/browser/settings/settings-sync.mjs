@@ -155,7 +155,9 @@ await runSharedScenario(
       const bu = uiAssertions(b);
       await bu.value(width, '80');
       await bu.value(space, '12');
-      await b.click(await bu.byText('.sync-action', 'Перенести локальные'));
+      const transferLocal = await bu.byText('.sync-action', 'Перенести локальные');
+      await bu.disabled(transferLocal, false);
+      await b.click(transferLocal);
       await b
         .poll(async () => {
           const values = (await local(b, 'settings')).value,
@@ -234,7 +236,120 @@ await runSharedScenario(
       await a.poll(() => local(a, 'rootFolderId')).not.toBe(selected.id);
       assert.deepEqual((await cloud(a))['selectedFolder.v1'], locator);
       assert.deepEqual(await a.evaluate(() => window.bookmarkWrites), ['create']);
+
+      // A native rename must reach storage after a rejected write and cold restart.
+      const restartFolder = await b.evaluate(async () => {
+        const api = globalThis.browser ?? chrome;
+        const { rootFolderId } = await api.storage.local.get('rootFolderId');
+        return api.bookmarks.create({ parentId: rootFolderId, title: 'Source before restart' });
+      });
+      await open(b);
+      await uiAssertions(b).select('#bookmark-folder', restartFolder.id);
+      await close(b);
+      await b
+        .poll(async () => (await cloud(b))['selectedFolder.v1']?.path.at(-1))
+        .toBe('Source before restart');
+      await b.poll(() => local(b, 'settingsSyncPendingRoot.v1')).toBeNull();
+      await b.evaluateBackground((api) => {
+        api.storage.sync.set = async () => {
+          throw Error('QUOTA_BYTES');
+        };
+      });
+      await b.evaluateBackground(
+        (api, id) => api.bookmarks.update(id, { title: 'Source after restart' }),
+        restartFolder.id,
+      );
+      await b
+        .poll(async () => (await local(b, 'settingsSyncState'))?.error?.key)
+        .toBe('sync.errors.saved_locally_retry');
+      assert.equal((await cloud(b))['selectedFolder.v1'].path.at(-1), 'Source before restart');
+      const restartProfile = b.profile;
+      await b.close();
+      b = undefined;
+      b = await openExtension(browser, { extension: copy, gated: true, profile: restartProfile });
+      await b.releaseApp();
+      await b
+        .poll(async () => (await cloud(b))['selectedFolder.v1']?.path.at(-1))
+        .toBe('Source after restart');
+      assert.equal(await local(b, 'rootFolderId'), restartFolder.id);
+      await b.poll(() => local(b, 'settingsSyncPendingRoot.v1')).toBeNull();
       a.caseDone('rename-delete-without-implicit-writes');
+      if (browser === 'chrome') {
+        const accountA = { id: 'audit-account-a', email: 'audit-a@example.invalid' };
+        const accountB = { id: 'audit-account-b', email: 'audit-b@example.invalid' };
+        const identity = (api = globalThis.chrome) => {
+          api.permissions.contains = async () => true;
+          api.identity.getProfileUserInfo = async () => {
+            const { testSyncAccount } = await api.storage.local.get('testSyncAccount');
+            if (!testSyncAccount) throw Error('Controlled Identity outage');
+            return testSyncAccount;
+          };
+        };
+        const setAccount = (account) =>
+          b.evaluate((next) => chrome.storage.local.set({ testSyncAccount: next }), account);
+        const retrySync = () =>
+          b.evaluate(() => chrome.runtime.sendMessage({ type: 'settings-sync', action: 'retry' }));
+        await setAccount(accountA);
+        await b.evaluateBackground(identity);
+        await b.evaluate(identity);
+        await retrySync();
+        await open(b);
+        const accountUi = uiAssertions(b);
+        await accountUi.text('.sync-email', accountA.email);
+        await setAccount(null);
+        await b.evaluateBackground(
+          (api, id) => api.bookmarks.update(id, { title: 'Source renamed during Identity outage' }),
+          restartFolder.id,
+        );
+        await accountUi.text('.sync-email', 'Аккаунт недоступен');
+        await b
+          .poll(async () => (await local(b, 'settingsSyncPendingRoot.v1'))?.id)
+          .toBe(restartFolder.id);
+        assert.equal((await cloud(b))['selectedFolder.v1'].path.at(-1), 'Source after restart');
+        const oldWidth = (await cloud(b))['settings.v1.width'];
+        await b.evaluate(() => chrome.storage.sync.set({ 'settings.v1.width': 97 }));
+        // A serial retry acknowledges that the background handled queued changes.
+        await retrySync();
+        assert.equal((await local(b, 'settings')).value.width, oldWidth);
+        await b.fill(width, '91');
+        await b
+          .poll(async () => (await local(b, 'settingsSyncUnassigned.v1'))?.patch.width)
+          .toBe(91);
+        await setAccount(accountA);
+        await b.evaluate(() => chrome.storage.sync.set({ 'settings.v1.width': 98 }));
+        await b
+          .poll(async () => (await cloud(b))['selectedFolder.v1']?.path.at(-1))
+          .toBe('Source renamed during Identity outage');
+        await b.poll(() => local(b, 'settingsSyncPendingRoot.v1')).toBeNull();
+        await b.poll(async () => (await local(b, 'settingsSyncState'))?.confirm).toBe(true);
+        await accountUi.text('.sync-email', accountA.email);
+        const transfer = await accountUi.byText('.sync-action', 'Перенести локальные');
+        await accountUi.disabled(transfer, false);
+        await setAccount(accountB);
+        // Click while the panel still shows A and the background has not observed B.
+        await accountUi.text('.sync-email', accountA.email);
+        await b.click(transfer);
+        await accountUi.text('.sync-email', accountB.email);
+        assert.equal((await cloud(b))['settings.v1.width'], 98);
+        assert.equal((await local(b, 'settingsSyncUnassigned.v1')).patch.width, 91);
+        await accountUi.disabled(
+          await accountUi.byText('.sync-action', 'Перенести локальные'),
+          false,
+        );
+        await b.click(await accountUi.byText('.sync-action', 'Перенести локальные'));
+        await b.poll(async () => (await cloud(b))['settings.v1.width']).toBe(91);
+        await setAccount(null);
+        await retrySync();
+        await accountUi.text('.sync-email', 'Аккаунт недоступен');
+        await setAccount(accountB);
+        await b.fill(space, '14');
+        await b.poll(async () => (await cloud(b))['settings.v1.space']).toBe(14);
+        await accountUi.text('.sync-email', accountB.email);
+        await close(b);
+      } else {
+        assert.equal((await local(b, 'settingsSyncState')).scope, 'firefox-profile');
+      }
+      a.caseDone('account-bound-confirmation-and-recovery');
       await a.evaluate(() => {
         const api = globalThis.browser ?? chrome;
         api.permissions.contains = async () => true;

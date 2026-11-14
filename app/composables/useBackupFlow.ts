@@ -10,7 +10,7 @@ import type {
   PreparedExport,
   IBackupService,
 } from '../modules/backup';
-import type { Settings } from '../modules/settings';
+import type { ISettingsSyncService, Settings } from '../modules/settings';
 import type { DialState } from './screenTypes';
 import type { DataLock } from '../common/infrastructure/browser/interfaces';
 import type { IBookmarksSource } from '../modules/bookmarks';
@@ -18,6 +18,7 @@ import type { Ref } from 'vue';
 
 export function useBackupFlow({
   backup,
+  getSyncStatus,
   source,
   lock: withDataLock,
   run,
@@ -32,6 +33,7 @@ export function useBackupFlow({
     service(): Promise<IBackupService>;
     view(): Promise<typeof import('../modules/backup/newtab')>;
   };
+  getSyncStatus: ISettingsSyncService['getStatus'];
   source: Pick<IBookmarksSource, 'choices'>;
   lock: DataLock;
   disabled: Readonly<Ref<boolean>>;
@@ -67,10 +69,13 @@ export function useBackupFlow({
     expected: Settings,
     selection: BackupSelection,
   ): Promise<ImportReport> {
+    const syncScope =
+      selection.settings && data.settings ? (await getSyncStatus()).scope : undefined;
     let report: ImportReport | undefined;
     if (
       !(await run(async () => {
-        report = await (await backup.service()).importData(data, id, expected, selection);
+        const service = await backup.service();
+        report = await service.importData(data, id, expected, selection, syncScope);
       }, true))
     )
       throw new LocalizedError(notice.value || message('backup.import.errors.start_failed'));
@@ -78,7 +83,8 @@ export function useBackupFlow({
     return report!;
   }
   async function resetData() {
-    if (!(await run(async () => (await backup.service()).reset(), true)))
+    const { scope } = await getSyncStatus();
+    if (!(await run(async () => (await backup.service()).reset(scope), true)))
       throw new LocalizedError(notice.value || message('backup.reset.errors.finish_failed'));
   }
   const loadingDataUI = ref(false);

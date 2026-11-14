@@ -26,9 +26,15 @@ beforeEach(() => {
   rootId = null;
   settingsPort = {
     getValue: async () => stored,
-    setValue: async (value) => {
-      stored = value;
-    },
+    prepareWrite: async (value) => ({
+      commit: async () => {
+        const previous = stored;
+        stored = value;
+        return async () => {
+          stored = previous;
+        };
+      },
+    }),
   };
   rootPort = {
     getValue: async () => rootId,
@@ -158,7 +164,7 @@ describe('browser bookmarks source', () => {
     await setup();
     stored = { value: { ...defaults } };
     expect((await fixture.snapshots.load()).settings.bookmarkSearch).toBe(true);
-    const write = vi.spyOn(settingsPort, 'setValue');
+    const write = vi.spyOn(settingsPort, 'prepareWrite');
     await fixture.preferences.saveSettings({
       settings: { ...defaults },
       rootId: fixture.bookmarks.source.rootId!,
@@ -275,7 +281,7 @@ describe('browser bookmarks source', () => {
     const mutations = ['create', 'update', 'move', 'remove', 'removeTree'].map((name) =>
       vi.spyOn(api, name as 'create'),
     );
-    const preferences = vi.spyOn(settingsPort, 'setValue');
+    const preferences = vi.spyOn(settingsPort, 'prepareWrite');
     for (const source of [b.id, a])
       await fixture.preferences.saveSettings({ settings: { ...defaults }, rootId: source });
     expect((await fixture.snapshots.load()).tabs[0]?.thumbnail).toBeTruthy();
@@ -336,19 +342,30 @@ describe('browser bookmarks source', () => {
     ).rejects.toThrowLocalized('Storage failure');
     expect(rootId).toBe(initial);
     expect(fixture.bookmarks.source.rootId).toBe(initial);
-    expect((await settingsPort.getValue())?.value).toEqual(defaults);
+    expect(await settingsPort.getValue()).toBeNull();
+    expect((await fixture.snapshots.load(false)).settings).toEqual(defaults);
     expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
   });
   it('does not switch roots when settings or tree access fails', async () => {
     await setup();
     const initial = fixture.bookmarks.source.rootId;
+    await db.assets.put({ key: 'background', blob: new Blob(['old']) });
     const write = vi.spyOn(rootPort, 'setValue');
-    vi.spyOn(settingsPort, 'setValue').mockRejectedValueOnce(new Error('Settings failure'));
+    vi.spyOn(settingsPort, 'prepareWrite').mockResolvedValueOnce({
+      commit: async () => {
+        throw new Error('Settings failure');
+      },
+    });
     await expect(
-      fixture.preferences.saveSettings({ settings: { ...defaults, width: 50 }, rootId: 'other' }),
+      fixture.preferences.saveSettings({
+        settings: { ...defaults, width: 50 },
+        background: new Blob(['new']),
+        rootId: 'other',
+      }),
     ).rejects.toThrowLocalized('Settings failure');
     expect(write).not.toHaveBeenCalled();
     expect(rootId).toBe(initial);
+    expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
     vi.spyOn(api, 'getTree').mockRejectedValueOnce(new Error('Permission denied'));
     await expect(
       fixture.preferences.saveSettings({ settings: { ...defaults }, rootId: 'other' }),
@@ -1072,7 +1089,7 @@ describe('selected backup sections', () => {
       },
     ];
     const before = await api.getTree(),
-      write = vi.spyOn(settingsPort, 'setValue'),
+      write = vi.spyOn(settingsPort, 'prepareWrite'),
       wallpaper = vi.spyOn(db.assets, 'put');
     expect(
       await fixture.backup.importData(
@@ -1156,7 +1173,7 @@ describe('selected backup sections', () => {
     });
     expect((await fixture.snapshots.load()).settings.width).toBe(50);
     expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
-    const write = vi.spyOn(settingsPort, 'setValue');
+    const write = vi.spyOn(settingsPort, 'prepareWrite');
     expect(await fixture.backup.importData(data, '', undefined, only('background'))).toEqual({
       bookmarks: 0,
       folders: 0,

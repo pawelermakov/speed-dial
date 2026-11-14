@@ -114,7 +114,12 @@ async function snapshot(d) {
       id: api.runtime.id,
       settings: stored.settings?.value,
       rootId: stored.rootFolderId,
-      selectedSource: stored['settingsSyncSelectedSource.v1'],
+      selectedSource: stored['settingsSyncSelectedSource.v1']
+        ? {
+            id: stored['settingsSyncSelectedSource.v1'].id,
+            locator: stored['settingsSyncSelectedSource.v1'].locator,
+          }
+        : undefined,
       sync,
       tree: (await api.bookmarks.getTree()).map(normalize),
       database: { version, stores, rows: await serialize(rows) },

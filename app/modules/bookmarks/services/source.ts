@@ -53,7 +53,7 @@ export class BookmarksSource implements IBookmarksSource {
   }
   async selectRoot(id: string) {
     await this.folder(id);
-    if ((await this.root.getValue()) !== id) await this.root.setValue(id);
+    await this.root.setValue(id, true);
     this.readGeneration++;
     const changed = this.rootId !== id;
     this.rootId = id;

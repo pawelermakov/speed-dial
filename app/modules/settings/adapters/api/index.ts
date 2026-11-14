@@ -16,6 +16,7 @@ export class SettingsApi implements SyncTransportPort {
       settingsSyncState: {
         folder: '',
         confirm: false,
+        scope: null,
         ...(existing.settingsSyncState as object),
         error,
       },

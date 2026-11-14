@@ -19,7 +19,7 @@ export interface BackupPorts {
     expected?: { title: string; parentId?: string },
   ): Promise<void>;
   data: BookmarksDataPort;
-  settings: Pick<ISettingsService, 'getValue' | 'saveSettings'>;
+  settings: Pick<ISettingsService, 'getValue' | 'saveSettings' | 'sync'>;
   appearance: Pick<IAppearanceService, 'readStored' | 'save'>;
   validate(input: unknown): Settings;
   error(message: MessageText): Error;
@@ -27,7 +27,7 @@ export interface BackupPorts {
 }
 
 export interface IBackupService {
-  reset(): Promise<void>;
+  reset(syncScope?: string | null): Promise<void>;
   exportData(
     warning?: (message: MessageText) => void,
     selection?: BackupSelection,
@@ -37,5 +37,6 @@ export interface IBackupService {
     destination: string,
     expectedSettings?: Settings,
     selection?: BackupSelection,
+    syncScope?: string | null,
   ): Promise<ImportReport>;
 }

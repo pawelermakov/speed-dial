@@ -11,7 +11,7 @@ import { New as NewBookmarks } from '../modules/bookmarks';
 import { LocalizedError } from '../common/i18n/errors';
 import { validateSettings } from '../modules/settings/schema';
 import { New as NewAppearance } from '../modules/appearance';
-import { New as NewSettings } from '../modules/settings';
+import { New as NewSettings, syncAccountScope } from '../modules/settings';
 import { New as NewSearch } from '../modules/search';
 import { New as NewMail } from '../modules/mail';
 import type { DialDependencies } from '../services/application';
@@ -24,6 +24,10 @@ export function createNewtabApplication(translations = createTranslationContext(
     bookmarks: browser.bookmarks,
     storage,
     lock: withDataLock,
+    rootSelection: {
+      set: (values) => browser.storage.local.set(values),
+      scope: () => syncAccountScope(browser),
+    },
     presentation: { translate: t, error: (message) => new LocalizedError(message) },
   });
   const appearance = NewAppearance(db);

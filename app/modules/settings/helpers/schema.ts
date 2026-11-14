@@ -39,6 +39,12 @@ export function readOutbox(value: unknown): SettingsOutbox | null {
   return Object.keys(fields).length ? { scope, patch: fields } : null;
 }
 
+export function readUnassignedOutbox(value: unknown, previous: SettingsOutbox | null) {
+  if (previous?.scope === null) return previous;
+  const unassigned = readOutbox(value);
+  return unassigned?.scope === null ? unassigned : null;
+}
+
 // Trusted local snapshots may retain retired fields; imports stay strictly validated.
 export function storedSettings(input: unknown): Settings {
   const source =

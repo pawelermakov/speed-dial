@@ -12,3 +12,7 @@ test-results/
 playwright-report/
 package-lock.json
 *.zip
+
+# Local audit materials
+/Speed-Dial-X-audit-final.md
+/Speed-Dial-X-audit-report.md

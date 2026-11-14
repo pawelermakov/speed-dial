@@ -15,11 +15,23 @@ import { backupBookmarkUrl, isWebBookmarkUrl } from '../url';
 export class BackupService implements IBackupService {
   constructor(private readonly ports: BackupPorts) {}
 
-  reset = async () => {
+  private async resolveSyncScope(captured: string | null | undefined, mismatch: MessageText) {
+    if (captured === null) return null;
+    const current = (await this.ports.settings.sync.getStatus()).scope;
+    if (captured !== undefined && captured !== current) throw this.ports.error(mismatch);
+    return current;
+  }
+
+  reset = async (syncScope?: string | null) => {
+    const scope = await this.resolveSyncScope(
+      syncScope,
+      message('backup.reset.errors.sync_account_changed'),
+    );
     await this.ports.settings.saveSettings({
       settings: { ...defaults },
       background: null,
       replace: true,
+      syncScope: scope,
     });
     await this.ports.data.clearAssets();
     await this.ports.data.clearAutoNames();
@@ -100,7 +112,13 @@ export class BackupService implements IBackupService {
     destination: string,
     expectedSettings?: Settings,
     selection: BackupSelection = allBackupSections,
+    syncScope?: string | null,
   ): Promise<ImportReport> => {
+    const settings = selection.settings ? data.settings : undefined;
+    const background = selection.background ? data.background : undefined;
+    const scope = settings
+      ? await this.resolveSyncScope(syncScope, message('backup.import.errors.sync_account_changed'))
+      : undefined;
     const includeBookmarks = selection.bookmarks && data.bookmarks !== false;
     const includeImages = selection.images;
     const target =
@@ -110,7 +128,7 @@ export class BackupService implements IBackupService {
       if (!isFolder(node) || node.unmodifiable || node.parentId !== target?.parentId)
         throw this.ports.error(message('backup.import.errors.destination_unavailable'));
     };
-    if (selection.settings && data.settings && expectedSettings) {
+    if (settings && expectedSettings) {
       const currentSettings = this.ports.validate((await this.ports.settings.getValue())?.value);
       if (
         (Object.keys(defaults) as Array<keyof Settings>).some(
@@ -213,9 +231,13 @@ export class BackupService implements IBackupService {
           for (const child of entry.children) await add(child, folder.id);
         }
       }
-      const settings = selection.settings ? data.settings : undefined,
-        background = selection.background ? data.background : undefined;
-      if (settings) await this.ports.settings.saveSettings({ settings, background, replace: true });
+      if (settings)
+        await this.ports.settings.saveSettings({
+          settings,
+          background,
+          replace: true,
+          syncScope: scope,
+        });
       else if (background !== undefined) {
         await this.ports.appearance.save(background);
       }
