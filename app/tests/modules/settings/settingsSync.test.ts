@@ -1,7 +1,9 @@
 import { formatMessage } from '../../helpers/i18n';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsSync, type StorageArea } from '../../../modules/settings/services/sync';
-import type { SyncState } from '../../../modules/settings/entities/sync';
+import { SettingsStorage } from '../../../modules/settings/adapters/storage';
+import type { BrowserStorage } from '../../../common/infrastructure/browser/storage';
+import { outboxKey, type SyncState } from '../../../modules/settings/entities/sync';
 import { defaults } from '../../../modules/settings';
 import { folderKey, syncPrefix, syncPatch } from '../../../modules/settings/schema';
 import { locateFolder, resolveFolder, validLocator } from '../../../modules/bookmarks/locators';
@@ -62,15 +64,98 @@ function fixture(
     now: () => (now += 3000),
   });
   coordinators.push(c);
-  return { c, local, sync, bookmarks, identity };
+  return {
+    c,
+    local,
+    sync,
+    bookmarks,
+    identity,
+    storage: new SettingsStorage(
+      { defineItem: vi.fn() } satisfies BrowserStorage,
+      local,
+      async () => identity.value,
+      () => c.changed(),
+    ),
+    edit: (patch: Record<string, unknown>) => edit(c, local, identity.value, patch),
+  };
 }
 const localSettings = (patch = {}) => ({
   settings: { value: { ...defaults, ...patch } },
   rootFolderId: 'b',
 });
 const settings = (area: Area) => (area.values.settings as { value: typeof defaults }).value;
+async function edit(
+  c: SettingsSync,
+  local: Area,
+  scope: string | null,
+  patch: Record<string, unknown>,
+) {
+  const previous = local.values[outboxKey] as { scope: string | null; patch: object } | undefined;
+  const stored = local.values.settings as { value?: object } | undefined;
+  await local.set({
+    settings: { value: { ...defaults, ...stored?.value, ...patch } },
+    [outboxKey]: {
+      scope,
+      patch: { ...(previous?.scope === scope ? previous.patch : {}), ...patch },
+    },
+  });
+  c.changed();
+}
 
 describe('per-field Chrome settings synchronization', () => {
+  it.each(['A', 'B'])(
+    'preserves pending edits during an identity error and recovers safely into %s',
+    async (restored) => {
+      const key = syncPrefix + 'width';
+      const first = fixture(localSettings({ width: 80 }), { [key]: 80 });
+      await first.c.initialize();
+      await first.storage.setValue({ value: { ...settings(first.local), width: 90 } });
+      first.identity.value = null;
+      await first.storage.setValue({ value: { ...settings(first.local), space: 12 } });
+      await first.c.flush();
+      expect(first.sync.set).not.toHaveBeenCalled();
+      expect(first.local.values[outboxKey]).toEqual({
+        scope: 'A',
+        patch: { width: 90, space: 12 },
+      });
+      expect((first.local.values.settingsSyncState as SyncState).error).toBeTruthy();
+      first.c.dispose();
+
+      const restarted = fixture(
+        first.local.values,
+        { [key]: 80, [syncPrefix + 'space']: 20 },
+        restored,
+      );
+      await restarted.c.initialize();
+      await restarted.c.retry();
+      expect(restarted.local.values[outboxKey]).toBeNull();
+      if (restored === 'A') {
+        expect(restarted.sync.set).toHaveBeenCalledExactlyOnceWith({
+          [key]: 90,
+          [syncPrefix + 'space']: 12,
+        });
+        expect(settings(restarted.local)).toMatchObject({ width: 90, space: 12 });
+      } else {
+        expect(restarted.sync.set).not.toHaveBeenCalled();
+        expect(settings(restarted.local)).toMatchObject({ width: 80, space: 20 });
+      }
+    },
+  );
+  it('requires confirmation for a queued edit saved before any known account', async () => {
+    const key = syncPrefix + 'width';
+    const f = fixture(localSettings({ width: 80 }), { [key]: 80 }, null);
+    await f.c.initialize();
+    await f.storage.setValue({ value: { ...settings(f.local), width: 90 } });
+    f.identity.value = 'A';
+    await f.c.retry();
+    expect(f.sync.set).not.toHaveBeenCalled();
+    expect(settings(f.local).width).toBe(90);
+    expect(f.local.values.settingsSyncState).toMatchObject({ confirm: true });
+    await f.c.confirmLocal(true);
+    await f.c.flush();
+    expect(f.sync.values[key]).toBe(90);
+    expect(f.local.values[outboxKey]).toBeNull();
+  });
   it('uploads confirmed local settings, gives cloud priority and keeps IDs/images local', async () => {
     const f = fixture(
       { ...localSettings({ width: 70, space: 12 }), background: 'local-only' },
@@ -112,8 +197,8 @@ describe('per-field Chrome settings synchronization', () => {
   it('batches only edited fields and never echoes remote updates', async () => {
     const f = fixture();
     await f.c.initialize();
-    await f.c.changed({ width: 75 });
-    await f.c.changed({ space: 10 });
+    await f.edit({ width: 75 });
+    await f.edit({ space: 10 });
     await f.c.remote({ [syncPrefix + 'searchProvider']: { newValue: 'google' } });
     await f.c.flush();
     expect(f.sync.set).toHaveBeenCalledTimes(1);
@@ -155,18 +240,20 @@ describe('per-field Chrome settings synchronization', () => {
     await f.c.flush();
     expect(settings(f.local).theme).toBe('dark');
     expect(f.sync.set).not.toHaveBeenCalled();
-    await f.c.changed({ theme: 'light' });
+    await f.edit({ theme: 'light' });
     await f.c.flush();
     expect(f.sync.set).toHaveBeenCalledWith({ [syncPrefix + 'theme']: 'light' });
   });
-  it('same-field incoming delivery supersedes an older queued edit', async () => {
+  it('keeps a dirty field until upload, then accepts a new remote value', async () => {
     const f = fixture();
     await f.c.initialize();
-    await f.c.changed({ width: 75 });
+    await f.edit({ width: 75 });
     await f.c.remote({ [syncPrefix + 'width']: { newValue: 90 } });
+    expect(settings(f.local).width).toBe(75);
     await f.c.flush();
-    expect(settings(f.local).width).toBe(90);
-    expect(f.sync.set).not.toHaveBeenCalled();
+    expect(f.sync.values[syncPrefix + 'width']).toBe(75);
+    await f.c.remote({ [syncPrefix + 'width']: { newValue: 95 } });
+    expect(settings(f.local).width).toBe(95);
   });
   it('validates types/ranges/unknown keys without normalizing bad remote fields into defaults', async () => {
     const f = fixture(localSettings({ space: 12, width: 70 }), {
@@ -181,7 +268,7 @@ describe('per-field Chrome settings synchronization', () => {
     expect(
       syncPatch({ [syncPrefix + 'width']: 101, [syncPrefix + 'searchProvider']: 'bogus' }),
     ).toEqual({});
-    await f.c.changed({ googleEmail: 'secret', width: 80 } as never);
+    await f.edit({ googleEmail: 'secret', width: 80 });
     await f.c.flush();
     expect(
       f.sync.set.mock.calls.some(([batch]) => Object.hasOwn(batch, syncPrefix + 'googleEmail')),
@@ -190,7 +277,7 @@ describe('per-field Chrome settings synchronization', () => {
   it('ignores malformed incoming fields without cancelling a pending valid local edit', async () => {
     const f = fixture();
     await f.c.initialize();
-    await f.c.changed({ width: 80 });
+    await f.edit({ width: 80 });
     await f.c.selectFolder('a');
     await f.c.remote({
       [syncPrefix + 'width']: { newValue: 'bad' },
@@ -202,10 +289,10 @@ describe('per-field Chrome settings synchronization', () => {
     expect(f.sync.values[folderKey]).toEqual(locateFolder(tree(), 'a'));
   });
   it('retains local data on API/quota failure and retries without exposing submitted data', async () => {
-    const f = fixture(localSettings({ width: 70 }), {}, null);
+    const f = fixture(localSettings({ width: 70 }));
     await f.c.initialize();
     f.sync.set.mockRejectedValueOnce(new Error('QUOTA_BYTES private-account'));
-    await f.c.changed({ width: 70 });
+    await f.edit({ width: 70 });
     await f.c.flush();
     expect(settings(f.local).width).toBe(70);
     expect(formatMessage((f.local.values.settingsSyncState as SyncState).error)).toContain(
@@ -225,17 +312,71 @@ describe('per-field Chrome settings synchronization', () => {
       key: 'sync.errors.saved_locally_retry',
     });
   });
+  it('protects an edit made before cold initialization reads remote settings', async () => {
+    const key = syncPrefix + 'width';
+    const f = fixture(localSettings({ width: 80 }), { [key]: 80 });
+    await f.edit({ width: 90 });
+    await f.c.initialize();
+    expect(settings(f.local).width).toBe(90);
+    await f.c.flush();
+    expect(f.sync.values[key]).toBe(90);
+    expect(f.local.values[outboxKey]).toBeNull();
+  });
+  it('retries a failed upload after restart and does not repeat an acknowledged value', async () => {
+    const key = syncPrefix + 'width';
+    const first = fixture(localSettings({ width: 80 }), { [key]: 80 });
+    await first.c.initialize();
+    await first.edit({ width: 90 });
+    first.sync.set.mockRejectedValueOnce(new Error('QUOTA_BYTES'));
+    await first.c.flush();
+    first.c.dispose();
+    const restarted = fixture(first.local.values, first.sync.values);
+    await restarted.c.initialize();
+    expect(settings(restarted.local).width).toBe(90);
+    expect((restarted.local.values.settingsSyncState as SyncState).error).toBeTruthy();
+    await restarted.c.retry();
+    await restarted.c.retry();
+    expect(restarted.sync.set).toHaveBeenCalledExactlyOnceWith({ [key]: 90 });
+    expect(restarted.local.values[outboxKey]).toBeNull();
+  });
+  it('does not clear a newer local edit while acknowledging an upload', async () => {
+    const key = syncPrefix + 'width';
+    const f = fixture(localSettings({ width: 80 }), { [key]: 80 });
+    await f.c.initialize();
+    await f.edit({ width: 90 });
+    f.sync.set.mockImplementationOnce(async (batch) => {
+      await f.edit({ width: 95 });
+      Object.assign(f.sync.values, batch);
+    });
+    await f.c.flush();
+    expect(f.local.values[outboxKey]).toMatchObject({ patch: { width: 95 } });
+    await f.c.flush();
+    expect(f.sync.values[key]).toBe(95);
+    expect(f.local.values[outboxKey]).toBeNull();
+  });
+  it('does not replay a pending edit into a different account after restart', async () => {
+    const key = syncPrefix + 'width';
+    const first = fixture(localSettings({ width: 80 }), { [key]: 80 });
+    await first.edit({ width: 90 });
+    first.c.dispose();
+    const restarted = fixture(first.local.values, { [key]: 95 }, 'B');
+    await restarted.c.initialize();
+    await restarted.c.flush();
+    expect(settings(restarted.local).width).toBe(95);
+    expect(restarted.sync.set).not.toHaveBeenCalled();
+    expect(restarted.local.values[outboxKey]).toBeNull();
+  });
   it('reset/import replaces pending settings while preserving the remote folder', async () => {
     const locator = locateFolder(tree(), 'b')!;
     const f = fixture({}, { [folderKey]: locator });
     await f.c.initialize();
-    await f.c.changed({ width: 75, space: 12 });
-    await f.c.changed({ ...defaults });
+    await f.edit({ width: 75, space: 12 });
+    await f.edit({ ...defaults });
     await f.c.flush();
     expect(f.sync.values[syncPrefix + 'width']).toBe(defaults.width);
     expect(f.sync.values[syncPrefix + 'space']).toBe(defaults.space);
     expect(f.sync.values[folderKey]).toEqual(locator);
-    await f.c.changed({ width: 85 });
+    await f.edit({ width: 85 });
     await f.c.flush();
     expect(f.sync.values[syncPrefix + 'width']).toBe(85);
   });
@@ -248,19 +389,19 @@ describe('per-field Chrome settings synchronization', () => {
       sync,
       tree: async () => tree(),
       lock: async (job) => job(),
-      account: async () => null,
+      account: async () => 'profile',
     });
     coordinators.push(c);
     try {
       await c.initialize();
-      await c.changed({ width: 70 });
+      await edit(c, local, 'profile', { width: 70 });
       await c.flush();
-      await c.changed({ width: 75 });
+      await edit(c, local, 'profile', { width: 75 });
       const first = c.flush(),
         second = c.flush();
       await c.remote({ [syncPrefix + 'space']: { newValue: 10 } });
       expect(settings(local).space).toBe(10);
-      await c.changed({ width: 85 });
+      await edit(c, local, 'profile', { width: 85 });
       expect(sync.set).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(2200);
       await Promise.all([first, second]);
@@ -361,7 +502,7 @@ describe('portable folder resolution', () => {
         return tree();
       },
       lock: async (job) => job(),
-      account: async () => null,
+      account: async () => 'A',
     });
     coordinators.push(c);
     const initial = c.initialize();
@@ -470,14 +611,14 @@ describe('account boundaries', () => {
   it('cancels A pending writes and applies B remote values without filling missing fields', async () => {
     const f = fixture(localSettings({ width: 70 }));
     await f.c.initialize();
-    await f.c.changed({ width: 75 });
+    await f.edit({ width: 75 });
     f.identity.value = 'B';
     f.sync.values = { [syncPrefix + 'width']: 95 };
     await f.c.accountChanged();
     await f.c.flush();
     expect(settings(f.local).width).toBe(95);
     expect(f.sync.set).not.toHaveBeenCalled();
-    expect(JSON.stringify(f.local.values)).not.toContain('"B"');
+    expect(f.local.values[outboxKey]).toBeNull();
   });
   it('does not let a queued native bookmark event recreate an outbox after account invalidation', async () => {
     const f = fixture({ rootFolderId: 'b' });
@@ -509,7 +650,7 @@ describe('account boundaries', () => {
   it('confirmation cancels an older queued value when the cloud field already exists', async () => {
     const f = fixture({ ...localSettings({ width: 70 }) });
     await f.c.initialize();
-    await f.c.changed({ width: 75 });
+    await f.edit({ width: 75 });
     f.sync.values[syncPrefix + 'width'] = 95;
     await f.c.confirmLocal(true);
     await f.c.flush();
@@ -647,7 +788,7 @@ describe('native Firefox folder synchronization', () => {
     const f = fixture(
       { settings: { value: { ...defaults, width: 70, space: 12 } }, rootFolderId: 'workFolder01' },
       { [syncPrefix + 'width']: 95 },
-      null,
+      'firefox-profile',
     );
     f.bookmarks.value = firefoxTree();
     await f.c.initialize();
@@ -728,10 +869,10 @@ it('applies a remotely selected language without echoing the setting', async () 
 
 it('does not reapply a stale retry snapshot after a queued local write finishes', async () => {
   const key = syncPrefix + 'language';
-  const f = fixture(localSettings({ language: 'ru' }), { [key]: 'ru' }, null);
+  const f = fixture(localSettings({ language: 'ru' }), { [key]: 'ru' }, 'firefox-profile');
   await f.c.initialize();
   f.local.values.settings = localSettings({ language: 'es' }).settings;
-  await f.c.changed({ language: 'es' });
+  await f.edit({ language: 'es' });
   let release!: (values: Record<string, unknown>) => void;
   let started!: () => void;
   const reading = new Promise<void>((resolve) => {

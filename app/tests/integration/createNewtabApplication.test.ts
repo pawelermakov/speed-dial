@@ -33,6 +33,7 @@ vi.mock('wxt/browser', () => ({
     bookmarks: { onChanged: state.changed },
     tabs: { onUpdated: state.tabs },
     runtime: { getURL: (path: string) => 'extension://test/' + path },
+    storage: { local: {} },
   },
 }));
 vi.mock('wxt/utils/storage', () => ({

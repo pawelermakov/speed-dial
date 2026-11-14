@@ -1,4 +1,5 @@
 import { defaults, type Settings } from '../entities/models';
+import type { SettingsOutbox } from '../entities/sync';
 import { validateSettings } from './validation';
 
 // Settings is the sole allowlist: identities, image data and bookmark IDs never
@@ -25,6 +26,17 @@ export function syncPatch(values: Record<string, unknown>): Partial<Settings> {
     if (validSetting(key, value)) Object.assign(patch, { [key]: value });
   }
   return patch;
+}
+
+export function readOutbox(value: unknown): SettingsOutbox | null {
+  if (!value || typeof value !== 'object') return null;
+  const { scope, patch } = value as Partial<SettingsOutbox>;
+  if ((typeof scope !== 'string' && scope !== null) || !patch || typeof patch !== 'object')
+    return null;
+  const fields = Object.fromEntries(
+    settingKeys.filter((key) => validSetting(key, patch[key])).map((key) => [key, patch[key]]),
+  );
+  return Object.keys(fields).length ? { scope, patch: fields } : null;
 }
 
 // Trusted local snapshots may retain retired fields; imports stay strictly validated.

@@ -2,6 +2,7 @@ import { SettingsService } from './services/settings';
 import type { BrowserStorage } from '../../common/infrastructure/browser/storage';
 import { SettingsSyncService } from './services/syncClient';
 import { SettingsApi, type SettingsBrowserApi } from './adapters/api';
+import { syncAccountScope } from './adapters/api/syncAccountStatus';
 import { SyncStatusStorage } from './adapters/storage/syncStatus';
 import { SettingsStorage } from './adapters/storage';
 import { type SettingsServicePorts } from './services/interfaces';
@@ -15,9 +16,12 @@ export function New(
   },
 ) {
   const sync = createSettingsSync(dependencies.browser, dependencies.storage);
-  const storage = new SettingsStorage(dependencies.storage, (patch) => {
-    void sync.request('patch', patch);
-  });
+  const storage = new SettingsStorage(
+    dependencies.storage,
+    dependencies.browser.storage.local,
+    () => syncAccountScope(dependencies.browser),
+    (patch) => void sync.request('patch', patch),
+  );
   return new SettingsService({
     background: dependencies.background,
     source: dependencies.source,

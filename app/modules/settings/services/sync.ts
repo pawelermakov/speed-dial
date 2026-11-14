@@ -1,5 +1,11 @@
 import { message } from '../../../common/i18n/messages';
-import { syncStateKey, type SyncState } from '../entities/sync';
+import {
+  lastKnownScopeKey,
+  outboxKey,
+  syncStateKey,
+  type SettingsOutbox,
+  type SyncState,
+} from '../entities/sync';
 import { defaults, type Settings } from '../entities/models';
 import {
   folderKey,
@@ -8,6 +14,7 @@ import {
   syncPrefix,
   validSetting,
   storedSettings,
+  readOutbox,
 } from '../schema';
 import {
   locateFolder,
@@ -60,12 +67,13 @@ export class SettingsSync {
   private timer?: ReturnType<typeof setTimeout>;
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
-  private accountId: string | null = null; // Memory only, never passed to storage.
+  private accountScope: string | null = null;
   private selectedId: string | null = null;
   private manualFolder = false;
   private folderEpoch = 0;
   private lastWrite = 0;
   private flushing?: Promise<void>;
+  private needsFlush = false;
   private state: SyncState = { error: '', folder: '', confirm: false };
   private now: () => number;
   constructor(private ports: SyncPorts) {
@@ -80,23 +88,42 @@ export class SettingsSync {
     this.state = { ...this.state, ...patch };
     await this.ports.local.set({ [syncStateKey]: this.state });
   }
-  private async snapshot(): Promise<Settings> {
-    const local = await this.ports.local.get(['settings']);
-    try {
-      return storedSettings((local.settings as { value?: unknown } | undefined)?.value);
-    } catch {
-      return { ...defaults };
-    }
+  private settings(local: Record<string, unknown>): Settings {
+    return storedSettings((local.settings as { value?: unknown } | undefined)?.value);
   }
-  private async apply(patch: Partial<Settings>) {
-    if (!Object.keys(patch).length) return;
+  private async apply(patch: Partial<Settings>, reconcile = false) {
     const epoch = this.epoch;
+    return this.ports.lock(async () => {
+      const local = await this.ports.local.get(['settings', outboxKey, lastKnownScopeKey]);
+      if (epoch !== this.epoch) return;
+      const current = this.settings(local);
+      const outbox = readOutbox(local[outboxKey]);
+      const scope = reconcile ? await this.ports.account() : this.accountScope;
+      if (epoch !== this.epoch || (reconcile && scope !== this.accountScope)) return;
+      const discard =
+        reconcile && outbox?.scope != null && scope !== null && outbox.scope !== scope;
+      const pending = discard ? null : outbox;
+      const next = { ...current, ...patch, ...pending?.patch };
+      const changes: Record<string, unknown> = {};
+      const raw = (local.settings as { value?: unknown } | undefined)?.value;
+      if (!equal(local.settings ? raw : current, next)) changes.settings = { value: next };
+      if (discard) changes[outboxKey] = null;
+      if (reconcile && scope !== null && local[lastKnownScopeKey] !== scope)
+        changes[lastKnownScopeKey] = scope;
+      if (Object.keys(changes).length) await this.ports.local.set(changes);
+      return pending;
+    });
+  }
+  private async acknowledge(outbox: SettingsOutbox, epoch: number) {
     await this.ports.lock(async () => {
-      if (epoch !== this.epoch) return;
-      const current = await this.snapshot(),
-        next = { ...current, ...patch };
-      if (epoch !== this.epoch) return;
-      if (!equal(current, next)) await this.ports.local.set({ settings: { value: next } });
+      const local = await this.ports.local.get([outboxKey]);
+      const current = readOutbox(local[outboxKey]);
+      if (epoch !== this.epoch || !current || current.scope !== outbox.scope) return;
+      for (const key of settingKeys)
+        if (current.patch[key] === outbox.patch[key]) delete current.patch[key];
+      await this.ports.local.set({
+        [outboxKey]: Object.keys(current.patch).length ? current : null,
+      });
     });
   }
   private enqueue(values: Record<string, unknown>) {
@@ -108,10 +135,10 @@ export class SettingsSync {
   }
   private schedule() {
     clearTimeout(this.timer);
-    if (!Object.keys(this.pending).length) return;
+    if (!this.needsFlush && !Object.keys(this.pending).length) return;
     this.timer = setTimeout(
       () => {
-        void this.flush();
+        void this.flush().catch(() => {});
       },
       Math.max(500, this.lastWrite + 2200 - this.now()),
     );
@@ -132,22 +159,13 @@ export class SettingsSync {
     const epoch = this.epoch;
     return this.serial(async () => {
       if (epoch !== this.epoch) return;
-      const local = await this.ports.local.get(['settings', lastWriteKey]);
+      const local = await this.ports.local.get(['settings', lastWriteKey, syncStateKey]);
       this.lastWrite =
         typeof local[lastWriteKey] === 'number' ? (local[lastWriteKey] as number) : 0;
-      this.accountId = await this.ports.account();
+      this.accountScope = await this.ports.account();
       if (epoch !== this.epoch) return;
       try {
-        await this.ports.lock(async () => {
-          if (epoch !== this.epoch) return;
-          const saved = await this.ports.local.get(['settings']);
-          if (epoch !== this.epoch) return;
-          if (saved.settings) {
-            const raw = (saved.settings as { value?: unknown }).value,
-              next = storedSettings(raw);
-            if (!equal(raw, next)) await this.ports.local.set({ settings: { value: next } });
-          }
-        });
+        await this.apply({});
         if (epoch !== this.epoch) return;
         // Retire the manually entered Mail.ru address from browser Sync as well.
         await this.ports.sync.remove?.(syncPrefix + 'email');
@@ -155,10 +173,16 @@ export class SettingsSync {
         this.cloud = await this.ports.sync.get(null);
         if (epoch !== this.epoch) return;
         const remote = syncPatch(this.cloud);
-        await this.apply(remote);
+        const pending = await this.apply(remote, true);
         if (epoch !== this.epoch) return;
         const missing = settingKeys.filter((key) => !(key in remote));
-        await this.publish({ error: '', confirm: !!local.settings && missing.length > 0 });
+        await this.publish({
+          error: pending ? ((local[syncStateKey] as SyncState | undefined)?.error ?? '') : '',
+          confirm:
+            pending?.scope === null || ((!!local.settings || !!pending) && missing.length > 0),
+        });
+        if (pending && (pending.scope === null || this.accountScope === null)) await this.failure();
+        if (pending?.scope === this.accountScope && this.accountScope !== null) this.changed();
         if (epoch !== this.epoch) return;
         if (this.cloud[folderKey] !== undefined) await this.restoreFolder();
       } catch (error) {
@@ -166,17 +190,9 @@ export class SettingsSync {
       }
     });
   }
-  changed(patch: Partial<Settings> | Record<string, unknown>) {
-    const epoch = this.epoch;
-    return this.serial(async () => {
-      if (epoch !== this.epoch) return;
-      const values: Record<string, unknown> = {};
-      for (const key of settingKeys)
-        if (Object.hasOwn(patch, key) && validSetting(key, patch[key])) {
-          values[syncPrefix + key] = patch[key];
-        }
-      this.enqueue(values);
-    });
+  changed() {
+    this.needsFlush = true;
+    this.schedule();
   }
   /** Immediate flush still obeys the sustained write limit. It returns after the
    * write, so closing a panel cannot strand its last change in a page timer. */
@@ -189,17 +205,38 @@ export class SettingsSync {
       const wait = this.lastWrite + 2200 - this.now();
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(wait, 2200)));
       await this.serial(async () => {
-        if (epoch !== this.epoch || !Object.keys(this.pending).length) return;
-        const batch = this.pending;
-        this.pending = {};
+        if (epoch !== this.epoch) return;
         try {
-          if (!Object.keys(batch).length) return;
-          this.lastWrite = this.now();
-          await this.ports.local.set({ [lastWriteKey]: this.lastWrite });
+          this.needsFlush = false;
+          const local = await this.ports.local.get([outboxKey]);
+          const scope = await this.ports.account();
           if (epoch !== this.epoch) return;
-          await this.ports.sync.set(batch);
+          const outbox = readOutbox(local[outboxKey]);
+          if (scope !== this.accountScope || scope === null || (outbox && outbox.scope !== scope)) {
+            if (outbox) await this.failure();
+            return;
+          }
+          const batch = { ...this.pending };
+          if (outbox && scope !== null && outbox.scope === scope) {
+            for (const key of settingKeys) {
+              const value = outbox.patch[key];
+              if (value !== undefined && !equal(this.cloud[syncPrefix + key], value))
+                batch[syncPrefix + key] = value;
+            }
+          }
+          if (Object.keys(batch).length) {
+            this.lastWrite = this.now();
+            await this.ports.local.set({ [lastWriteKey]: this.lastWrite });
+            if (epoch !== this.epoch) return;
+            await this.ports.sync.set(batch);
+          }
           if (epoch !== this.epoch) return;
+          for (const key of Object.keys(this.pending))
+            if (equal(this.pending[key], batch[key])) delete this.pending[key];
           Object.assign(this.cloud, batch);
+          if (outbox && scope !== null && outbox.scope === scope)
+            await this.acknowledge(outbox, epoch);
+          if (epoch !== this.epoch || (!outbox && !Object.keys(batch).length)) return;
           await this.publish({
             error: '',
             ...(settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key]))
@@ -209,7 +246,6 @@ export class SettingsSync {
         } catch (error) {
           failed = true;
           if (epoch !== this.epoch) return;
-          this.pending = { ...batch, ...this.pending };
           await this.failure(error);
           // No error retry loop. Next explicit edit/check retries the outbox.
         }
@@ -217,7 +253,7 @@ export class SettingsSync {
     })();
     this.flushing = task.finally(() => {
       this.flushing = undefined;
-      if (!failed && Object.keys(this.pending).length) this.schedule();
+      if (!failed) this.schedule();
     });
     return this.flushing;
   }
@@ -247,13 +283,17 @@ export class SettingsSync {
         )
           continue;
       }
-      // An arriving remote update supersedes an older queued value of this field.
-      delete this.pending[key];
+      // Dirty settings win until acknowledged; storage.sync has no field revisions.
+      // Folder selection keeps its existing policy for incoming locator updates.
+      if (key === folderKey) delete this.pending[key];
       apply[key] = change.newValue;
     }
-    await this.apply(syncPatch(apply));
+    const pending = await this.apply(syncPatch(apply));
     if (epoch !== this.epoch) return;
-    if (settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key])))
+    if (
+      pending?.scope !== null &&
+      settingKeys.every((key) => validSetting(key, this.cloud[syncPrefix + key]))
+    )
       await this.publish({ confirm: false });
     if (Object.hasOwn(apply, folderKey)) {
       this.folderEpoch++;
@@ -418,26 +458,28 @@ export class SettingsSync {
     this.epoch++;
     this.folderEpoch++;
     this.pending = {};
+    this.needsFlush = false;
     this.selectedId = null;
     this.manualFolder = false;
     clearTimeout(this.timer);
     const epoch = this.epoch;
     return this.serial(async () => {
       if (epoch !== this.epoch) return;
-      this.accountId = await this.ports.account();
+      this.accountScope = await this.ports.account();
       if (epoch !== this.epoch) return;
       try {
         await this.ports.local.set({ [selectedSourceKey]: null });
         this.cloud = await this.ports.sync.get(null);
         if (epoch !== this.epoch) return;
         const remote = syncPatch(this.cloud);
-        await this.apply(remote);
+        const pending = await this.apply(remote, true);
         if (epoch !== this.epoch) return;
         await this.publish({
-          error: '',
-          confirm: settingKeys.some((key) => !(key in remote)),
+          ...(!pending ? { error: '' } : {}),
+          confirm: pending?.scope === null || settingKeys.some((key) => !(key in remote)),
           folder: '',
         });
+        if (pending?.scope === this.accountScope && this.accountScope !== null) this.changed();
         await this.restoreFolder();
       } catch (error) {
         await this.failure(error);
@@ -448,7 +490,11 @@ export class SettingsSync {
     const epoch = this.epoch;
     const current = await this.ports.account();
     if (epoch !== this.epoch) return;
-    if (current !== this.accountId) await this.accountChanged();
+    if (current === null && this.accountScope !== null) {
+      await this.flush();
+      return;
+    }
+    if (current !== this.accountScope) await this.accountChanged();
     else {
       await this.serial(async () => {
         let values: Record<string, unknown>;
@@ -475,24 +521,33 @@ export class SettingsSync {
     return this.serial(async () => {
       // Read again at the time of confirmation: late cloud data always wins.
       try {
+        const scope = await this.ports.account();
+        if (epoch !== this.epoch) return;
+        if (scope === null || scope !== this.accountScope) {
+          await this.failure();
+          return;
+        }
         const remote = await this.ports.sync.get(null);
         if (epoch !== this.epoch) return;
         this.cloud = remote;
-        const patch = syncPatch(remote),
-          local = await this.snapshot();
-        for (const key of settingKeys) {
-          delete this.pending[syncPrefix + key];
-        }
-        const upload: Record<string, unknown> = {};
-        for (const key of settingKeys)
-          if (!(key in patch)) {
-            const value = transfer ? local[key] : defaults[key];
-            Object.assign(patch, { [key]: value });
-            upload[syncPrefix + key] = value;
-          }
-        await this.apply(patch);
+        await this.ports.lock(async () => {
+          const stored = await this.ports.local.get(['settings', outboxKey]);
+          const local = this.settings(stored);
+          if (epoch !== this.epoch) return;
+          const patch = syncPatch(remote);
+          const pending = readOutbox(stored[outboxKey]);
+          const upload: Partial<Settings> =
+            pending?.scope === null && transfer ? { ...pending.patch } : {};
+          for (const key of settingKeys)
+            if (!(key in patch))
+              Object.assign(upload, { [key]: transfer ? local[key] : defaults[key] });
+          await this.ports.local.set({
+            settings: { value: { ...local, ...patch, ...upload } },
+            [outboxKey]: Object.keys(upload).length ? { scope, patch: upload } : null,
+          });
+        });
         if (epoch !== this.epoch) return;
-        this.enqueue(upload);
+        this.changed();
         if (transfer && remote[folderKey] === undefined) {
           const stored = await this.ports.local.get(['rootFolderId']);
           if (typeof stored.rootFolderId === 'string')
@@ -507,6 +562,7 @@ export class SettingsSync {
   dispose() {
     this.epoch++;
     this.pending = {};
+    this.needsFlush = false;
     clearTimeout(this.timer);
   }
 }

@@ -2,6 +2,7 @@ import type { browser } from 'wxt/browser';
 import type { DataLock } from '../../../common/infrastructure/browser/interfaces';
 import { SettingsSync } from '../services/sync';
 import { parseSettingsSyncMessage } from './api/syncMessages';
+import { syncAccountScope } from './api/syncAccountStatus';
 
 export function startSettingsSync(api: typeof browser, lock: DataLock) {
   let disposed = false;
@@ -12,17 +13,7 @@ export function startSettingsSync(api: typeof browser, lock: DataLock) {
     sync: api.storage.sync,
     tree: () => api.bookmarks.getTree(),
     lock,
-    async account() {
-      if (firefox) return null; // Firefox exposes no browser-account identity API.
-      try {
-        if (!(await api.permissions.contains({ permissions: ['identity.email'] }))) return null;
-        const info = await api.identity.getProfileUserInfo({ accountStatus: 'SYNC' });
-        // Empty string is a confirmed signed-out profile; null is uncertainty.
-        return typeof info.id === 'string' ? info.id : null;
-      } catch {
-        return null;
-      }
-    },
+    account: () => syncAccountScope(api, firefox),
   });
   const ready = Promise.resolve()
     .then(() => {
@@ -47,8 +38,7 @@ export function startSettingsSync(api: typeof browser, lock: DataLock) {
           await coordinator.retry();
           return;
         case 'patch':
-          if (request.value && typeof request.value === 'object' && !Array.isArray(request.value))
-            await coordinator.changed(request.value);
+          coordinator.changed();
           return;
         case 'folder':
           if (typeof request.value === 'string' && request.value.length <= 256)
