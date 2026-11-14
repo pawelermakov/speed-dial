@@ -15,6 +15,24 @@ function setup() {
 }
 const icon = () => new Blob(['icon'], { type: 'image/png' });
 
+it('prunes stale URL variants and orphaned IDs while preserving live assets', async () => {
+  const { db, store } = setup();
+  const oldUrl = 'https://old.example/';
+  const current = 'https://current.example/';
+  await db.tileAssets.bulkPut([
+    { bookmarkId: 'edited', url: oldUrl, favicon: icon() },
+    { bookmarkId: 'edited', url: current, favicon: icon() },
+    { bookmarkId: 'deleted', url: oldUrl, favicon: icon() },
+    { bookmarkId: 'untouched', url: oldUrl, favicon: icon() },
+  ]);
+  await store.remove('edited', current);
+  await store.removeMissing(new Set(['edited', 'untouched']));
+  expect(await db.tileAssets.toCollection().primaryKeys()).toEqual([
+    ['edited', current],
+    ['untouched', oldUrl],
+  ]);
+});
+
 describe('favicon color cache', () => {
   it('reads 100 cached tiles in one batch and preserves requested order and missing slots', async () => {
     const { db, store, decode } = setup();

@@ -1,27 +1,39 @@
 import type { browser as Browser } from 'wxt/browser';
 import type { DialDatabase } from '../../common/infrastructure/database';
+import type { DataLock } from '../../common/infrastructure/browser/interfaces';
 import { createLazyLoader } from '../../common/helpers/lazy';
 import { message as messageText } from '../../common/i18n/messages';
 import type { CaptureHandler } from './services/interfaces';
 import type { CaptureRequest, CaptureResponse } from './entities/capture';
 import { AutoNameStore } from './adapters/storage/autoNames';
+import { BookmarkAssetStore } from './adapters/storage/assets';
 import { createCaptureQueue } from './adapters/api/browserCapture';
 
 export function New({
   browser,
   database: db,
+  lock,
   loadCapture = () => Promise.resolve(createCaptureQueue()),
 }: {
   browser: typeof Browser;
   database: DialDatabase;
+  lock: DataLock;
   loadCapture?: () => Promise<CaptureHandler>;
 }) {
   const autoNames = new AutoNameStore(db);
+  const assets = new BookmarkAssetStore(db);
   const capture = createLazyLoader(loadCapture);
   const connections = new Set<() => void>();
   let disposed = false;
   const changed: Parameters<typeof browser.bookmarks.onChanged.addListener>[0] = (id, change) => {
     void autoNames.invalidate(id, change).catch(() => {});
+    if (change.url === undefined) return;
+    void lock(async () => {
+      if (disposed) return;
+      // The latest native URL may already be newer than this event.
+      const [current] = await browser.bookmarks.get(id);
+      if (!disposed && current?.url) await assets.remove(id, current.url);
+    }).catch(() => {});
   };
   const removed: Parameters<typeof browser.bookmarks.onRemoved.addListener>[0] = (_id, info) => {
     const clean = (node: typeof info.node) => {
@@ -29,6 +41,24 @@ export function New({
       node.children?.forEach(clean);
     };
     clean(info.node);
+    // Some removals omit descendants from the event payload.
+    void lock(async () => {
+      if (disposed) return;
+      const node = info.node;
+      if (node.url) {
+        await assets.remove(node.id);
+        return;
+      }
+      const tree = await browser.bookmarks.getTree();
+      if (disposed) return;
+      const liveIds = new Set<string>();
+      const visit = (item: typeof node) => {
+        if (item.url) liveIds.add(item.id);
+        item.children?.forEach(visit);
+      };
+      tree.forEach(visit);
+      await assets.removeMissing(liveIds);
+    }).catch(() => {});
   };
   const connected: Parameters<typeof browser.runtime.onConnect.addListener>[0] = (port) => {
     if (

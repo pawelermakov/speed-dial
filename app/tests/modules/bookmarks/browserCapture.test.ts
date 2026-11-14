@@ -87,6 +87,32 @@ describe('capture ownership and queue', () => {
     expect(result.error).toBeUndefined();
     expect(mocked.tabs.captureVisibleTab).toHaveBeenCalledTimes(1);
   });
+  it('refuses a different URL before the first load completes', async () => {
+    const get = mocked.tabs.get.getMockImplementation()!;
+    mocked.tabs.get.mockImplementation(async (id: number) => ({
+      ...(await get(id)),
+      ...(id === 1 ? {} : { status: 'loading', url: 'https://example.com/other' }),
+    }));
+    const result = await createCaptureQueue()(request(), 1, new AbortController().signal);
+    expect(result.error).toBeDefined();
+    expect(result.thumbnail).toBeUndefined();
+    expect(mocked.tabs.captureVisibleTab).not.toHaveBeenCalled();
+    expect(mocked.tabs.remove).toHaveBeenCalledExactlyOnceWith(10);
+  });
+  it('refuses capture after the user switches away and back during the initial load', async () => {
+    const get = mocked.tabs.get.getMockImplementation()!;
+    mocked.tabs.get.mockImplementation(async (id: number) => {
+      if (id === 10) {
+        const activate = mocked.tabs.onActivated.addListener.mock.calls[0]![0];
+        activate({ tabId: 99, windowId: 2 });
+        activate({ tabId: id, windowId: 2 });
+      }
+      return get(id);
+    });
+    const result = await createCaptureQueue()(request(), 1, new AbortController().signal);
+    expect(result.error).toBeDefined();
+    expect(mocked.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  });
   it('serializes two requests with correctly paired responses', async () => {
     const capture = createCaptureQueue();
     const results = await Promise.all([

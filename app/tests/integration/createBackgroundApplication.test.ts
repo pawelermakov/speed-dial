@@ -23,6 +23,10 @@ const state = vi.hoisted(() => {
     stopSync: vi.fn(),
     invalidate: vi.fn(async () => {}),
     deleted: vi.fn(async (_id: string) => {}),
+    getBookmark: vi.fn(async (_id: string) => [{ url: 'https://latest.example/' }]),
+    getTree: vi.fn(async () => [{ id: 'live', url: 'https://example.com/' }]),
+    removeAsset: vi.fn(async (_id: string, _keep?: string) => {}),
+    removeMissing: vi.fn(async (_live: ReadonlySet<string>) => {}),
     capture:
       vi.fn<
         (request: unknown, origin: number, signal: AbortSignal) => Promise<{ requestId: string }>
@@ -31,7 +35,12 @@ const state = vi.hoisted(() => {
 });
 vi.mock('wxt/browser', () => ({
   browser: {
-    bookmarks: { onChanged: state.changed, onRemoved: state.removed },
+    bookmarks: {
+      onChanged: state.changed,
+      onRemoved: state.removed,
+      get: state.getBookmark,
+      getTree: state.getTree,
+    },
     runtime: {
       id: 'self',
       getURL: (path: string) => 'extension://self' + path,
@@ -55,6 +64,12 @@ vi.mock('../../modules/bookmarks/adapters/storage/autoNames', () => ({
   AutoNameStore: class {
     invalidate = state.invalidate;
     delete = state.deleted;
+  },
+}));
+vi.mock('../../modules/bookmarks/adapters/storage/assets', () => ({
+  BookmarkAssetStore: class {
+    remove = state.removeAsset;
+    removeMissing = state.removeMissing;
   },
 }));
 const applications: Array<ReturnType<typeof createBackgroundApplication>> = [];
@@ -81,10 +96,12 @@ beforeEach(() => {
   state.close.mockClear();
   state.stopSync.mockClear();
   state.deleted.mockClear();
+  state.removeAsset.mockClear();
+  state.removeMissing.mockClear();
 });
 afterEach(() => applications.splice(0).forEach((application) => application.dispose()));
 describe('background application lifecycle', () => {
-  it('cleans metadata for a removed folder and its descendants through module storage', () => {
+  it('cleans metadata and prunes cached assets after native tree removal', async () => {
     applications.push(createBackgroundApplication());
     state.removed.emit('folder', {
       node: {
@@ -98,6 +115,16 @@ describe('background application lifecycle', () => {
       'nested',
       'leaf',
     ]);
+    await vi.waitFor(() => expect(state.removeMissing).toHaveBeenCalledWith(new Set(['live'])));
+  });
+  it('keeps only the current native URL on update and removes all versions on deletion', async () => {
+    applications.push(createBackgroundApplication());
+    state.changed.emit('item', { url: 'https://intermediate.example/' });
+    await vi.waitFor(() =>
+      expect(state.removeAsset).toHaveBeenCalledWith('item', 'https://latest.example/'),
+    );
+    state.removed.emit('item', { node: { id: 'item', url: 'https://latest.example/' } });
+    await vi.waitFor(() => expect(state.removeAsset).toHaveBeenLastCalledWith('item'));
   });
   it('preserves capture sender checks and accepts only one valid request per connection', async () => {
     const app = createBackgroundApplication();

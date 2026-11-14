@@ -29,7 +29,7 @@ export function createCaptureQueue() {
     let changed = false;
     let watching = false;
     const activated = (info: { tabId: number; windowId: number }) => {
-      if (watching && info.windowId === windowId && info.tabId !== ownId) changed = true;
+      if (ownId !== undefined && info.windowId === windowId && info.tabId !== ownId) changed = true;
     };
     const updated = (id: number, info: { status?: string; url?: string }) => {
       if (watching && id === ownId && (info.status === 'loading' || info.url)) changed = true;
@@ -50,22 +50,29 @@ export function createCaptureQueue() {
       });
       ownId = tab.id;
       if (ownId === undefined) throw new LocalizedError(message('capture.errors.tab_not_created'));
+      const assertUnchanged = (page: typeof tab) => {
+        if (changed || !page.active || normalizeUrl(page.url) !== url)
+          throw new LocalizedError(message('capture.errors.active_tab_changed'));
+      };
       // Polling avoids leaked onUpdated listeners and the create/complete race.
       // Each API call also keeps the MV3 worker alive during the bounded task.
       let loaded = await browser.tabs.get(ownId);
       while (loaded.status !== 'complete' || !/^https?:\/\//i.test(loaded.url ?? '')) {
+        if (loaded.url && loaded.url !== 'about:blank') assertUnchanged(loaded);
+        else if (changed || !loaded.active)
+          throw new LocalizedError(message('capture.errors.active_tab_changed'));
         await pause(150, signal);
         loaded = await browser.tabs.get(ownId);
       }
       signal.throwIfAborted();
-      normalizeUrl(loaded.url);
+      assertUnchanged(loaded);
       watching = true;
       await pause(Math.max(700, 650 - (Date.now() - lastCapture)), signal);
       const before = await browser.tabs.get(ownId);
       const active = await browser.tabs.query({ active: true, windowId });
       if (changed || before.status !== 'complete' || active[0]?.id !== ownId)
         throw new LocalizedError(message('capture.errors.active_tab_changed'));
-      normalizeUrl(before.url);
+      assertUnchanged(before);
       signal.throwIfAborted();
       lastCapture = Date.now();
       const thumbnail = await browser.tabs.captureVisibleTab(windowId, {

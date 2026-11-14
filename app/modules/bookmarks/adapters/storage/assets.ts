@@ -100,12 +100,16 @@ export class BookmarkAssetStore implements AssetsPort {
       });
     });
   }
-  async remove(bookmarkId: string) {
-    await this.db.tileAssets
-      .where('bookmarkId')
-      .equals(bookmarkId)
-      .delete()
-      .catch(() => {});
+  async remove(bookmarkId: string, keepUrl?: string) {
+    const rows = this.db.tileAssets.where('bookmarkId').equals(bookmarkId);
+    if (keepUrl !== undefined) await rows.and((row) => row.url !== keepUrl).delete();
+    else await rows.delete().catch(() => {});
+  }
+  async removeMissing(liveIds: ReadonlySet<string>) {
+    const orphaned = (await this.db.tileAssets.orderBy('bookmarkId').uniqueKeys()).filter(
+      (id): id is string => typeof id === 'string' && !liveIds.has(id),
+    );
+    if (orphaned.length) await this.db.tileAssets.where('bookmarkId').anyOf(orphaned).delete();
   }
   async clear() {
     await this.db.tileAssets.clear();
