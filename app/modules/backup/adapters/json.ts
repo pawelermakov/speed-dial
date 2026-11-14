@@ -4,7 +4,7 @@ import { type MessageText } from '../../../common/i18n/contracts';
 import { defaults } from '../../settings';
 import { type BackupBookmark, type BackupSelection, type ImportData } from '../entities/models';
 import { blobToDataUrl } from '../../../common/infrastructure/browser/imageData';
-import { normalizeUrl } from '../../../common/helpers/url';
+import { backupBookmarkUrl, isWebBookmarkUrl } from '../url';
 import { record } from '../../../common/helpers/validation';
 import { validateSettings } from '../../settings/schema';
 
@@ -16,6 +16,10 @@ export const backupLimits = {
   pixels: 32000000,
 } as const;
 const raster = /^image\/(png|jpeg|webp|gif|bmp|avif|x-icon|vnd.microsoft.icon)$/;
+function validTitle(value: string) {
+  // eslint-disable-next-line no-control-regex -- Reject control characters in backup strings.
+  return value.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(value);
+}
 function fields(data: Record<string, unknown>, allowed: string[]) {
   if (Object.keys(data).some((key) => !allowed.includes(key)))
     throw new LocalizedError(message('backup.validation.unknown_fields'));
@@ -62,17 +66,20 @@ export function parseImport(text: string): ImportData {
   function title(value: unknown): string {
     if (++count > backupLimits.entries)
       throw new LocalizedError(message('backup.validation.entry_limit'));
-    // eslint-disable-next-line no-control-regex -- Reject control characters in backup strings.
-    if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f]/.test(value))
+    if (typeof value !== 'string' || !validTitle(value))
       throw new LocalizedError(message('backup.validation.invalid_name'));
     return value;
   }
   function bookmark(value: unknown): BackupBookmark {
     const row = record(value, message('bookmarks.label'));
     fields(row, ['title', 'url', 'autoName', 'thumbnail', 'favicon']);
-    const result: BackupBookmark = { title: title(row.title), url: normalizeUrl(row.url) };
+    const result: BackupBookmark = { title: title(row.title), url: backupBookmarkUrl(row.url) };
     if (row.autoName !== undefined) {
-      if (row.autoName !== true || result.title !== new URL(result.url).hostname)
+      if (
+        row.autoName !== true ||
+        !isWebBookmarkUrl(result.url) ||
+        result.title !== new URL(result.url).hostname
+      )
         throw new LocalizedError(message('backup.validation.invalid_auto_name'));
       result.autoName = true;
     }
@@ -170,6 +177,13 @@ export async function serializeExport(
 ): Promise<string> {
   let bytes = 0,
     count = 0;
+  function exportableTitle(title: string) {
+    if (validTitle(title)) return true;
+    warning(
+      message('backup.export.warnings.unsupported_title', { item_name: title.slice(0, 160) }),
+    );
+    return false;
+  }
   async function image(blob: Blob | undefined | null, label: MessageText) {
     if (!blob) return null;
     try {
@@ -190,10 +204,18 @@ export async function serializeExport(
     }
   }
   async function bookmark(row: BackupBookmark) {
+    if (!exportableTitle(row.title)) return;
+    let url: string;
+    try {
+      url = backupBookmarkUrl(row.url);
+    } catch {
+      warning(message('backup.export.warnings.unsupported_bookmark_url', { item_name: row.title }));
+      return;
+    }
     if (++count > backupLimits.entries)
       throw new LocalizedError(message('backup.export.errors.entry_limit'));
-    const result: Record<string, unknown> = { title: row.title, url: row.url };
-    if (row.autoName) result.autoName = true;
+    const result: Record<string, unknown> = { title: row.title, url };
+    if (row.autoName && isWebBookmarkUrl(url)) result.autoName = true;
     for (const key of ['thumbnail', 'favicon'] as const) {
       const value = await image(row[key], row.title + ' / ' + key);
       if (value) result[key] = value;
@@ -202,12 +224,18 @@ export async function serializeExport(
   }
   const entries = [];
   for (const entry of data.entries) {
-    if ('url' in entry) entries.push(await bookmark(entry));
-    else {
+    if ('url' in entry) {
+      const row = await bookmark(entry);
+      if (row) entries.push(row);
+    } else {
+      if (!exportableTitle(entry.title)) continue;
       if (++count > backupLimits.entries)
         throw new LocalizedError(message('backup.export.errors.entry_limit'));
       const children = [];
-      for (const row of entry.children) children.push(await bookmark(row));
+      for (const row of entry.children) {
+        const saved = await bookmark(row);
+        if (saved) children.push(saved);
+      }
       entries.push({ title: entry.title, children });
     }
   }

@@ -11,6 +11,7 @@ import {
   type ImportReport,
 } from '../entities/models';
 import type { MessageText } from '../../../common/i18n/contracts';
+import { backupBookmarkUrl, isWebBookmarkUrl } from '../url';
 export class BackupService implements IBackupService {
   constructor(private readonly ports: BackupPorts) {}
 
@@ -31,7 +32,15 @@ export class BackupService implements IBackupService {
       (selection.bookmarks || selection.images) && this.ports.source.rootId
         ? await this.ports.data.getChildren((await this.ports.source.rootNode()).id)
         : [];
-    const row = async (node: BookmarkNode): Promise<BackupBookmark> => {
+    const row = async (node: BookmarkNode): Promise<BackupBookmark | undefined> => {
+      try {
+        backupBookmarkUrl(node.url);
+      } catch {
+        warning(
+          message('backup.export.warnings.unsupported_bookmark_url', { item_name: node.title }),
+        );
+        return;
+      }
       const result: BackupBookmark = { title: node.title, url: node.url! };
       try {
         const cache = selection.images
@@ -44,6 +53,7 @@ export class BackupService implements IBackupService {
         const marker = await this.ports.data.readAutoName(node.id);
         if (
           selection.bookmarks &&
+          isWebBookmarkUrl(result.url) &&
           marker?.url === node.url &&
           node.title === new URL(node.url!).hostname
         )
@@ -57,15 +67,20 @@ export class BackupService implements IBackupService {
     };
     const entries: ImportData['entries'] = [];
     for (const node of children) {
-      if (isBookmark(node)) entries.push(await row(node));
-      else if (isFolder(node) && !node.unmodifiable) {
+      if (isBookmark(node)) {
+        const bookmark = await row(node);
+        if (bookmark) entries.push(bookmark);
+      } else if (isFolder(node) && !node.unmodifiable) {
         const nested = await this.ports.data.getChildren(node.id),
           rows = [];
         if (nested.some(isFolder))
           warning(
             message('backup.export.warnings.nested_folders_excluded', { item_name: node.title }),
           );
-        for (const child of nested.filter(isBookmark)) rows.push(await row(child));
+        for (const child of nested.filter(isBookmark)) {
+          const bookmark = await row(child);
+          if (bookmark) rows.push(bookmark);
+        }
         entries.push({ title: node.title, children: rows });
       }
     }

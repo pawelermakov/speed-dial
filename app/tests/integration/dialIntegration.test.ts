@@ -3,7 +3,12 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DialDatabase } from '../../common/infrastructure/database';
 import { createDialFixture, type DialFixture } from '../helpers/dialFixture';
-import { backupLimits, selectExport, serializeExport } from '../../modules/backup/adapters/json';
+import {
+  backupLimits,
+  parseImport,
+  selectExport,
+  serializeExport,
+} from '../../modules/backup/adapters/json';
 import { MockBookmarks } from '../helpers/bookmarksMock';
 import type { RootPort } from '../../modules/bookmarks';
 import type { SettingsEnvelope, SettingsPort } from '../../modules/settings';
@@ -737,6 +742,36 @@ describe('browser bookmarks source', () => {
 });
 
 describe('full backup resources and explicit destination', () => {
+  it('restores a mixed native backup in order and safely skips excluded source entries', async () => {
+    await setup();
+    const parentId = fixture.bookmarks.source.rootId!;
+    const rows = [
+      { title: 'Network', url: 'https://example.com/' },
+      { title: 'Browser', url: 'about:config' },
+      { title: 'Manual', url: 'file:///C:/Manual.pdf' },
+    ];
+    for (const row of rows) await api.create({ ...row, parentId });
+    await api.create({ title: 'Excluded', url: 'javascript:void(0)', parentId });
+    const warnings: unknown[] = [];
+    const exported = await fixture.backup.exportData((warning) => warnings.push(warning));
+    const data = parseImport(await serializeExport(exported));
+    const destination = await api.create({ parentId: 'other', title: 'Destination' });
+    const report = await fixture.backup.importData(data, destination.id);
+    expect(report).toEqual({
+      bookmarks: 3,
+      folders: 0,
+      images: 0,
+      warnings: [],
+      settings: true,
+      background: true,
+    });
+    expect(
+      (await api.getChildren(destination.id)).map(({ title, url }) => ({ title, url })),
+    ).toEqual(rows);
+    expect(warnings).toEqual([
+      { key: 'backup.export.warnings.unsupported_bookmark_url', params: { item_name: 'Excluded' } },
+    ]);
+  });
   it('binds duplicate URL images to returned native IDs and restores provenance', async () => {
     await setup();
     const original = await fixture.bookmarks.actions.add({

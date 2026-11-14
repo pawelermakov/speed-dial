@@ -23,8 +23,8 @@ describe('versioned append import validation', () => {
   it.each([
     'javascript:alert(1)',
     'data:text/html,x',
-    'file:///x',
-    'chrome://settings',
+    'file://server/share',
+    'chrome://quit/',
     'about:blank',
     'https://user:pass@example.com',
   ])('rejects unsafe URL %s', (url) => {
@@ -33,6 +33,14 @@ describe('versioned append import validation', () => {
       parseImport(JSON.stringify({ version: 3, entries: [{ title: 'A', url }] })),
     ).toThrow();
   });
+  it.each(['file:///x', 'chrome://settings', 'about:config'])(
+    'preserves native backup URLs while retaining web-only form validation for %s',
+    (url) => {
+      expect(() => normalizeUrl(url)).toThrow();
+      const file = JSON.stringify({ version: 3, entries: [{ title: 'A', url }] });
+      expect(parseImport(file).entries).toEqual([{ title: 'A', url }]);
+    },
+  );
   it.each([
     'invalid',
     '[]',

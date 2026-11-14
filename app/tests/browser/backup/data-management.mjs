@@ -537,6 +537,23 @@ await runSharedScenario('data-management', async (browser, driver) => {
     await shot('fresh-profile', { targetDriver: fresh });
     assert.deepEqual(await fresh.errors(), []);
     caseDone('native-clean-profile-import');
+    await reopenData(freshExec, freshUntil);
+    const nativeRows = [
+      {
+        title: 'Browser settings',
+        url: browser === 'chrome' ? 'chrome://settings/' : 'about:config',
+      },
+      { title: 'Local manual', url: 'file:///C:/Manual%20v2.pdf' },
+    ];
+    await freshExec(
+      'const api=globalThis.browser??chrome,{rootFolderId}=await api.storage.local.get("rootFolderId");for(const row of args[0])await api.bookmarks.create({...row,parentId:rootFolderId});',
+      nativeRows,
+    );
+    const mixed = await captureBackup(freshExec, freshUntil);
+    assert.deepEqual(
+      mixed.entries.filter((row) => nativeRows.some(({ title }) => title === row.title)),
+      nativeRows,
+    );
   } finally {
     await fresh.close();
   }

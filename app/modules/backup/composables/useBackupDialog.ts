@@ -237,13 +237,7 @@ export function useBackupDialog(
           : '',
         message('backup.export.result.download_started'),
       ]);
-      if (backup.warnings.length)
-        error.value = joinMessages([
-          ...backup.warnings.slice(0, 3),
-          backup.warnings.length > 3
-            ? message('backup.result.warning_count', { count: backup.warnings.length })
-            : '',
-        ]);
+      if (backup.warnings.length) error.value = joinMessages(backup.warnings);
       complete(
         backup.warnings.length
           ? message('backup.export.result.with_warnings')

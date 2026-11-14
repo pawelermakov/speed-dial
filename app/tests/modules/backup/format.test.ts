@@ -37,6 +37,70 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 describe('complete backup contract', () => {
+  it('exports valid siblings in order when native titles cannot be restored', async () => {
+    const first = { title: 'First', url: 'https://first.example/' };
+    const last = { title: 'Last', url: 'https://last.example/' };
+    const multiline = { title: 'Two\nlines', url: 'https://example.com/' };
+    const longTitle = 'x'.repeat(4097);
+    const oversized = { title: longTitle, children: [first] };
+    const warnings: MessageText[] = [];
+    const data = {
+      entries: [
+        first,
+        multiline,
+        oversized,
+        { title: 'Folder', children: [first, multiline, last] },
+        last,
+      ],
+    };
+    const text = await serializeExport(data, (warning) => warnings.push(warning));
+    expect(parseImport(text).entries).toEqual([
+      first,
+      { title: 'Folder', children: [first, last] },
+      last,
+    ]);
+    expect(warnings).toEqual(
+      [multiline.title, longTitle.slice(0, 160), multiline.title].map((item_name) => ({
+        key: 'backup.export.warnings.unsupported_title',
+        params: { item_name },
+      })),
+    );
+    expect(() => parseImport(backup({ entries: [multiline] }))).toThrow();
+  });
+  it('preserves supported native URLs and lists unsupported bookmarks without dropping the folder', async () => {
+    const children = [
+      { title: 'Chrome', url: 'chrome://settings/' },
+      { title: 'Firefox', url: 'about:config' },
+      { title: 'Manual', url: 'file:///C:/Manual%20v2.pdf' },
+      { title: 'Web', url: 'https://example.com/' },
+    ];
+    const warnings: MessageText[] = [];
+    const data = {
+      entries: [
+        { title: 'Mixed', children: [...children, { title: 'Script', url: 'javascript:void(0)' }] },
+      ],
+    };
+    expect(parseImport(await serializeExport(data, (warning) => warnings.push(warning)))).toEqual({
+      entries: [{ title: 'Mixed', children }],
+    });
+    expect(warnings).toEqual([
+      { key: 'backup.export.warnings.unsupported_bookmark_url', params: { item_name: 'Script' } },
+    ]);
+    for (const url of [
+      'javascript:void(0)',
+      'data:text/plain,example',
+      'chrome://quit/',
+      'file://server/share',
+      'about:blank',
+      'https://user:pass@example.com/',
+    ])
+      expect(() => parseImport(backup({ entries: [{ title: 'Unsupported', url }] }))).toThrow();
+    const icons = {
+      bookmarks: false as const,
+      entries: [{ ...children[2]!, favicon: image() }],
+    };
+    expect(parseImport(await serializeExport(icons))).toMatchObject(icons);
+  });
   it('roundtrips per-entry images, wallpaper and provenance without profile IDs', async () => {
     const data = {
       entries: [
