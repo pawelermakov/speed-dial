@@ -223,6 +223,7 @@
   "mail.status.sign_in": "Войдите в {provider_name}",
   "mail.status.unsupported": "Счётчик недоступен · {provider_name}",
   "notifications.dismiss": "Закрыть уведомление",
+  "notifications.saved_refresh_failed": "Изменения сохранены. Не удалось обновить страницу: {error}",
   "search.bookmarks.empty.description": "Попробуйте другое название или адрес сайта.",
   "search.bookmarks.empty.title": "Закладки не найдены",
   "search.bookmarks.errors.failed": "Не удалось найти закладки. {error}",

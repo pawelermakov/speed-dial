@@ -223,6 +223,7 @@
   "mail.status.sign_in": "Sign in to {provider_name}",
   "mail.status.unsupported": "Counter unavailable · {provider_name}",
   "notifications.dismiss": "Dismiss notification",
+  "notifications.saved_refresh_failed": "Changes saved. Could not refresh the page: {error}",
   "search.bookmarks.empty.description": "Try another name or website address.",
   "search.bookmarks.empty.title": "No bookmarks found",
   "search.bookmarks.errors.failed": "Could not find bookmarks. {error}",

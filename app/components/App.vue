@@ -12,7 +12,7 @@ const { t: $t, formatMessage } = useUiI18n();
 const screen = useNewtabScreen();
 provideScreen(screen);
 const { dial, settings, presentation, contextActions } = screen;
-const { loading, notice, settingErrors } = dial;
+const { loading, notice, settingErrors, refreshWarning, retryRefresh } = dial;
 const { settingsOpen } = settings;
 const { keyboardFocus, backgroundUrl } = presentation;
 const { showContext } = contextActions;
@@ -51,15 +51,21 @@ const { showContext } = contextActions;
       {{ formatMessage(joinMessages(Object.values(settingErrors))) }}
     </div>
     <div
-      v-if="notice && !settingsOpen"
+      v-if="(notice || refreshWarning) && !settingsOpen"
       role="status"
       class="notice fixed bottom-4 left-4 right-4 p-4 rounded-[var(--ui-radius)] shadow-[var(--ui-shadow-popover)] flex justify-between items-start gap-3 z-50 [overflow-wrap:anywhere]"
     >
-      <span>{{ formatMessage(notice) }}</span
-      ><button
+      <span>{{ formatMessage(joinMessages([notice, refreshWarning])) }}</span>
+      <button v-if="refreshWarning" class="ui-hover" @click="retryRefresh">
+        {{ $t('common.retry') }}
+      </button>
+      <button
         class="ui-hover rounded-full"
         :aria-label="$t('notifications.dismiss')"
-        @click="notice = ''"
+        @click="
+          notice = '';
+          refreshWarning = '';
+        "
       >
         ×
       </button>

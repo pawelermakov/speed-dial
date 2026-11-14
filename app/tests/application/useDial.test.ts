@@ -5,6 +5,8 @@ import { watch } from 'vue';
 import type { DialDependencies } from '../../services/application';
 import type { DialUpdate } from '../../services/interfaces';
 import { useDial } from '../../composables/useDial';
+import { useBookmarkActions } from '../../composables/useBookmarkActions';
+import { ref } from 'vue';
 import { defaults } from '../../modules/settings';
 const state = vi.hoisted(() => ({
   mounted: [] as Array<() => Promise<void>>,
@@ -59,6 +61,7 @@ beforeEach(() => {
   state.background.mockReset().mockResolvedValue(null);
   state.load.mockReset().mockResolvedValue(snapshot('Initial'));
   state.initialize.mockReset().mockResolvedValue(snapshot('Initial'));
+  state.post.mockClear();
   source = {
     rootId: null,
     watchRoot: vi.fn(() => () => {}),
@@ -115,6 +118,45 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('browser event refresh lifecycle', () => {
+  it('finishes a successful bookmark creation and retries only the failed read', async () => {
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    const parent = { id: 'root', title: 'Root' };
+    const add = vi.fn(async () => 'new-id');
+    const workflow = useBookmarkActions({
+      ...dial,
+      source: {
+        rootNode: async () => parent,
+        choices: async () => [],
+        bookmark: async () => parent,
+        parent: async () => parent,
+      },
+      data: { getChildren: async () => [] },
+      bookmarkActions: { add, edit: async () => false, reorder: async () => {} },
+      loadCapture: async () => {
+        throw new Error('Unexpected capture');
+      },
+      disabled: ref(false),
+      searching: ref(false),
+    });
+    await workflow.openBookmark();
+    state.load.mockRejectedValueOnce(new Error('Temporary read failure'));
+    await workflow.saveBookmark({
+      title: 'Saved',
+      url: 'https://example.com/',
+      capture: false,
+      titleEdited: true,
+    });
+    expect(workflow.bookmarkDialog.value).toBe(false);
+    expect(workflow.dialogError.value).toBe('');
+    expect(dial.refreshWarning.value).toMatchObject({ key: 'notifications.saved_refresh_failed' });
+    expect(state.post).toHaveBeenCalledWith({ type: 'updated', background: false });
+    state.load.mockResolvedValueOnce(snapshot('Saved'));
+    await dial.retryRefresh();
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(dial.snapshot.value.tabs[0]?.title).toBe('Saved');
+    expect(dial.refreshWarning.value).toBe('');
+  });
   it('uses the initialized snapshot without a second full read', async () => {
     const initial = {
       ...snapshot('Initialized'),

@@ -130,8 +130,9 @@ export class BookmarkActions implements IBookmarkActions {
   async remove(id: string) {
     await this.ports.source.bookmark(id);
     await this.ports.api.remove(id);
-    await this.ports.assets.remove(id);
-    await this.ports.metadata.delete(id);
+    // The native removal already succeeded. Attempt both local cleanups even
+    // if IndexedDB is temporarily unavailable.
+    await Promise.allSettled([this.ports.assets.remove(id), this.ports.metadata.delete(id)]);
   }
   private async sortChildren(
     parentId: string,

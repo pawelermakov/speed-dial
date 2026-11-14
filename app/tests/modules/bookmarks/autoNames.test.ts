@@ -85,6 +85,19 @@ it('does not apply stale results after manual editing, URL change or deletion', 
   await module.actions.applyCapturedTitle(id, 'https://new.example/', 'Deleted Page', next);
   expect(await module.actions.autoNameTicket(id)).toBeUndefined();
 });
+it('reports a completed native removal even when local metadata cannot be cleaned', async () => {
+  const id = await module.actions.add({ url: 'example.com', title: '' });
+  const cleanup = vi
+    .spyOn(AutoNameStore.prototype, 'delete')
+    .mockRejectedValueOnce(new Error('IndexedDB unavailable'));
+  try {
+    await expect(module.actions.remove(id)).resolves.toBeUndefined();
+    await expect(module.source.node(id)).rejects.toThrow();
+    expect(cleanup).toHaveBeenCalledWith(id);
+  } finally {
+    cleanup.mockRestore();
+  }
+});
 it('retargets a confirmed automatic domain on URL edits but preserves user names', async () => {
   const id = await module.actions.add({ url: 'example.com', title: '' });
   expect(

@@ -22,7 +22,15 @@ const {
   disabled,
   context,
 } = useScreen();
-const { snapshot, settingErrors, updateSettings, changeRoot, changeBackground, notice } = dial;
+const {
+  snapshot,
+  settingErrors,
+  updateSettings,
+  changeRoot,
+  changeBackground,
+  notice,
+  refreshWarning,
+} = dial;
 const { settingsOpen, settingsPanel, closeSettings } = settings;
 const { bookmarkDialog, editing, dialogFolders, folderError, dialogError, saveBookmark } =
   bookmarks;
@@ -64,7 +72,9 @@ const { motionEnabled } = presentation;
       ref="settingsPanel"
       :settings="snapshot.settings"
       :root-id="snapshot.rootId"
-      :operation-error="formatMessage(joinMessages(Object.values(settingErrors)))"
+      :operation-error="
+        formatMessage(joinMessages([...Object.values(settingErrors), refreshWarning]))
+      "
       :busy="disabled"
       :has-background="!!snapshot.background"
       :update-settings="updateSettings"

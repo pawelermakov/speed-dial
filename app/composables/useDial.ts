@@ -35,7 +35,8 @@ export function useDial(
   });
   const loading = ref(true),
     busy = ref(false),
-    notice = ref<MessageText>('');
+    notice = ref<MessageText>(''),
+    refreshWarning = ref<MessageText>('');
   const revision = ref(0);
   const workflowErrors = ref<Record<string, MessageText>>({});
   const settingsState = useSettingsState({
@@ -121,7 +122,17 @@ export function useDial(
     return true;
   };
   const refresh = async () => {
-    await readSnapshot((includeBackground) => snapshots.load(includeBackground));
+    if (await readSnapshot((includeBackground) => snapshots.load(includeBackground)))
+      refreshWarning.value = '';
+  };
+  const retryRefresh = async () => {
+    try {
+      await refresh();
+    } catch (error) {
+      refreshWarning.value = message('notifications.saved_refresh_failed', {
+        error: errorText(error),
+      });
+    }
   };
   const schedule = (invalidateDrag = true) => {
     if (disposed) return;
@@ -141,22 +152,24 @@ export function useDial(
     if (busy.value || loading.value) return false;
     busy.value = true;
     try {
-      await flushSettings();
-      await withDataLock(operation);
+      try {
+        await flushSettings();
+        await withDataLock(operation);
+      } catch (error) {
+        notice.value = errorText(error);
+        if (changesBackground) backgroundState.invalidate();
+        await refresh().catch(() => {});
+        return false;
+      }
       if (changesBackground) {
         backgroundState.invalidate();
         workflowErrors.value = {};
         settingsState.clearErrors();
         backgroundState.clearError();
       }
-      await refresh();
       updates.publish({ type: 'updated', background: changesBackground });
+      await retryRefresh();
       return true;
-    } catch (error) {
-      notice.value = errorText(error);
-      if (changesBackground) backgroundState.invalidate();
-      await refresh().catch(() => {});
-      return false;
     } finally {
       busy.value = false;
     }
@@ -170,8 +183,8 @@ export function useDial(
           if (version === rootVersion) {
             void settings.sync.request('folder', id);
             delete workflowErrors.value.root;
-            await refresh();
             updates.publish({ type: 'updated' });
+            await retryRefresh();
           }
           return true;
         } catch (error) {
@@ -251,6 +264,8 @@ export function useDial(
     settingsReady,
     busy,
     notice,
+    refreshWarning,
+    retryRefresh,
     run,
     refresh,
     announce,

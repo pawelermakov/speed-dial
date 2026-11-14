@@ -223,6 +223,7 @@
   "mail.status.sign_in": "Inicia sesión en {provider_name}",
   "mail.status.unsupported": "Contador no disponible · {provider_name}",
   "notifications.dismiss": "Cerrar aviso",
+  "notifications.saved_refresh_failed": "Cambios guardados. No se pudo actualizar la página: {error}",
   "search.bookmarks.empty.description": "Prueba con otro nombre o dirección web.",
   "search.bookmarks.empty.title": "No se encontraron marcadores",
   "search.bookmarks.errors.failed": "No se pudieron buscar los marcadores. {error}",
