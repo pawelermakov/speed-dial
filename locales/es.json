@@ -124,6 +124,7 @@
   "bookmarks.errors.item_missing": "Este elemento ya no existe.",
   "bookmarks.errors.list_changed_before_drop": "La lista ha cambiado; vuelve a arrastrar el elemento.",
   "bookmarks.errors.list_changed_before_move": "La lista ha cambiado; vuelve a mover el elemento.",
+  "bookmarks.errors.saved_but_move_failed": "Se guardaron los datos del marcador. No se pudo mover: {error}",
   "bookmarks.errors.open_failed": "No se pudieron abrir los marcadores. Revisa el permiso de la extensión. {error}",
   "bookmarks.errors.unavailable": "El marcador no está disponible.",
   "bookmarks.errors.url_changed": "La dirección del marcador ha cambiado.",

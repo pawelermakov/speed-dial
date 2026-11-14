@@ -46,7 +46,7 @@ const validUrl = computed(() => {
     normalizeBookmarkUrl(url.value);
     return true;
   } catch {
-    return false;
+    return url.value === props.bookmark?.url;
   }
 });
 function submit() {

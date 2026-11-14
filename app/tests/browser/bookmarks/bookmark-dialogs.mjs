@@ -125,12 +125,21 @@ try {
     const rows = () => evaluate(readRows, fixture.a),
       ticket = (id) => evaluate(readTicket, id),
       calls = () => evaluate(() => window.captureCalls.length);
-    const edit = async () => {
+    const edit = async (canUpdateThumbnail = true) => {
       await ui.scroll(ui.nth('.bookmark', (await rows()).length - 1));
       const r = await ui.rect(ui.nth('.bookmark', (await rows()).length - 1));
       await clickAt(Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2), {
         button: 'right',
       });
+      await ui.visible('#bookmark-context-menu');
+      assert.equal(
+        await ui.node('#bookmark-context-menu', (menu) =>
+          [...menu.querySelectorAll('[role=menuitem]')].some(
+            (item) => item.textContent.trim() === 'Обновить эскиз',
+          ),
+        ),
+        canUpdateThumbnail,
+      );
       await click(await ui.byText('[role=menuitem]', 'Изменить закладку'));
       await appearance();
     };
@@ -316,9 +325,51 @@ try {
     await ui.count('dialog', 0);
     await edit();
     await ui.select(folder, fixture.root);
+    await fill(title, 'Saved before move');
+    await evaluate(() => {
+      const bookmarks = (globalThis.browser ?? chrome).bookmarks;
+      const move = bookmarks.move;
+      bookmarks.move = async (...args) => {
+        bookmarks.move = move;
+        throw new Error('Test move denied for ' + args[0]);
+      };
+    });
+    await click('dialog button[type=submit]');
+    await ui.containsText('dialog [role=alert]', 'Данные закладки сохранены');
+    assert.equal((await rows()).filter((row) => row.title === 'Saved before move').length, 1);
     await submit();
     assert.equal((await rows()).length, 2);
     assert.equal((await evaluate(readRows, fixture.root)).filter((r) => r.url).length, 1);
+    assert.equal(
+      (await evaluate(readRows, fixture.root)).filter((r) => r.title === 'Saved before move')
+        .length,
+      1,
+    );
+    const nativeBookmark = await evaluate(
+      (bookmark) => (globalThis.browser ?? chrome).bookmarks.create(bookmark),
+      {
+        parentId: fixture.a,
+        title: 'Browser settings',
+        url: browser === 'chrome' ? 'chrome://settings/' : 'about:config',
+      },
+    );
+    const captureCount = await calls();
+    await ui.count('.bookmark', (await rows()).length);
+    await edit(false);
+    await ui.value(url, nativeBookmark.url);
+    await fill(url, 'file:///C:/Different.pdf');
+    await ui.disabled('dialog button[type=submit]');
+    await fill(url, nativeBookmark.url);
+    await fill(title, 'Moved browser settings');
+    await ui.select(folder, fixture.root);
+    await submit();
+    const movedNative = (await evaluate(readRows, fixture.root)).find(
+      (row) => row.id === nativeBookmark.id,
+    );
+    assert.equal(movedNative?.title, 'Moved browser settings');
+    assert.equal(movedNative?.url, nativeBookmark.url);
+    assert.equal(await ticket(nativeBookmark.id), undefined);
+    assert.equal(await calls(), captureCount);
     caseDone('stale-folder-and-move');
     await open();
     await fill(url, site + '/double');

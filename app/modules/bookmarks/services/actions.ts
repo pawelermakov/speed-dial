@@ -4,8 +4,18 @@ import type {
   EditBookmarkInput,
 } from './interfaces';
 import { message } from '../../../common/i18n/messages';
+import { errorMessage } from '../../../common/i18n/errors';
 import type { AutoNameTicket, BookmarkNode } from '../entities/models';
 import { isBookmark, isFolder } from '../helpers/folders';
+
+function matchesBookmark(node: BookmarkNode, expected: EditBookmarkInput['expected']) {
+  return (
+    !expected ||
+    (node.url === expected.url &&
+      node.title === expected.title &&
+      node.parentId === expected.parentId)
+  );
+}
 export class BookmarkActions implements IBookmarkActions {
   constructor(private readonly ports: BookmarkActionsDependencies) {}
   async add(input: { url: string; title: string; parentId?: string }) {
@@ -34,46 +44,60 @@ export class BookmarkActions implements IBookmarkActions {
   }
   async edit({ id, url, title, parentId, titleEdited = true, expected }: EditBookmarkInput) {
     const before = await this.ports.source.bookmark(id);
-    if (
-      expected &&
-      (before.url !== expected.url ||
-        before.title !== expected.title ||
-        before.parentId !== expected.parentId)
-    )
+    if (!matchesBookmark(before, expected))
       throw this.ports.presentation.error(message('bookmarks.errors.changed_in_another_window'));
-    url = this.ports.normalizeUrl(url);
+    let webUrl = true;
+    try {
+      url = this.ports.normalizeUrl(url);
+    } catch (error) {
+      // An existing browser bookmark can keep its address during a title edit or move.
+      if (before.url !== url) throw error;
+      webUrl = false;
+    }
     if (!title.trim()) title = '';
     if (parentId) await this.ports.source.parent(parentId);
-    const marker = await this.ports.metadata.get(id).catch(() => undefined);
+    const marker = webUrl ? await this.ports.metadata.get(id).catch(() => undefined) : undefined;
     const automatic =
-      !title ||
-      (!titleEdited &&
-        marker?.url === before.url &&
-        before.title === new URL(before.url!).hostname);
+      webUrl &&
+      (!title ||
+        (!titleEdited &&
+          marker?.url === before.url &&
+          before.title === new URL(before.url!).hostname));
     const nextTitle = automatic ? new URL(url).hostname : title;
-    const changed = before.url !== url || before.title !== nextTitle;
+    const capture = before.url !== url;
+    const changed = capture || before.title !== nextTitle;
     if (!automatic || changed || titleEdited || !marker) {
       await this.ports.metadata.delete(id).catch(() => {});
       if (automatic)
         await this.markAutoName(id, url, {
-          url: before.url !== url,
+          url: capture,
           title: before.title !== nextTitle,
           previousUrl: before.url,
           previousTitle: before.title,
         });
     }
     try {
-      if (changed) await this.ports.api.update(id, { url, title: nextTitle });
+      if (changed)
+        await this.ports.api.update(id, { ...(capture ? { url } : {}), title: nextTitle });
     } catch (error) {
       await this.ports.metadata.delete(id).catch(() => {});
       throw error;
     }
     if (parentId && parentId !== before.parentId) {
-      await this.ports.source.bookmark(id);
-      await this.ports.source.parent(parentId);
-      await this.ports.api.move(id, { parentId });
+      const saved = { url, title: nextTitle, parentId: before.parentId! };
+      try {
+        await this.ports.source.parent(parentId);
+        if (!matchesBookmark(await this.ports.source.bookmark(id), saved))
+          throw this.ports.presentation.error(
+            message('bookmarks.errors.changed_in_another_window'),
+          );
+        await this.ports.api.move(id, { parentId });
+      } catch (error) {
+        if (!changed) throw error;
+        return { saved, capture, error: errorMessage(error) };
+      }
     }
-    return before.url !== url;
+    return capture;
   }
   async autoNameTicket(id: string) {
     return this.ports.metadata.get(id).catch(() => undefined);

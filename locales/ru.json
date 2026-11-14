@@ -124,6 +124,7 @@
   "bookmarks.errors.item_missing": "Элемент больше не существует.",
   "bookmarks.errors.list_changed_before_drop": "Список изменился; повторите перетаскивание.",
   "bookmarks.errors.list_changed_before_move": "Список изменился; повторите перемещение.",
+  "bookmarks.errors.saved_but_move_failed": "Данные закладки сохранены. Не удалось переместить закладку: {error}",
   "bookmarks.errors.open_failed": "Не удалось открыть закладки. Проверьте разрешение расширения. {error}",
   "bookmarks.errors.unavailable": "Закладка недоступна.",
   "bookmarks.errors.url_changed": "Адрес закладки изменён.",

@@ -9,6 +9,7 @@ import type {
   IBookmarkActions,
   BookmarksDataPort,
   IBookmarkCaptureService,
+  PartialBookmarkEdit,
 } from '../modules/bookmarks';
 import { normalizeUrl } from '../common/helpers/url';
 import type { DialState } from './screenTypes';
@@ -42,6 +43,7 @@ export function useBookmarkActions({
   const dialogError = ref<MessageText>('');
   const folderError = ref<MessageText>('');
   const dialogFolders = ref<Folder[]>([]);
+  let pendingCapture = false;
   async function openBookmark(bookmark?: Bookmark) {
     if (disabled.value) return;
     try {
@@ -57,6 +59,7 @@ export function useBookmarkActions({
       editing.value = bookmark
         ? ({ ...bookmark, ...(await source.bookmark(bookmark.id)) } as Bookmark)
         : undefined;
+      pendingCapture = false;
       dialogError.value = '';
       folderError.value = '';
       bookmarkDialog.value = true;
@@ -77,20 +80,21 @@ export function useBookmarkActions({
     dialogError.value = '';
     folderError.value = '';
     try {
-      const url = normalizeUrl(value.url);
+      const selected = editing.value;
+      const url = selected?.url === value.url ? value.url : normalizeUrl(value.url);
       try {
         await source.parent(value.parentId);
       } catch (error) {
         folderError.value = errorMessage(error);
         return;
       }
-      const selected = editing.value;
       const idResult = { id: selected?.id ?? '' };
       let capture = !selected && value.capture;
+      let partial: PartialBookmarkEdit | undefined;
       if (
         !(await run(async () => {
-          if (selected)
-            capture = await bookmarkActions.edit({
+          if (selected) {
+            const result = await bookmarkActions.edit({
               id: selected.id,
               url,
               title: value.title,
@@ -98,7 +102,9 @@ export function useBookmarkActions({
               titleEdited: value.titleEdited,
               expected: selected,
             });
-          else
+            if (typeof result === 'boolean') capture = result || pendingCapture;
+            else partial = result;
+          } else
             idResult.id = await bookmarkActions.add({
               url,
               title: value.title,
@@ -109,11 +115,19 @@ export function useBookmarkActions({
         dialogError.value = notice.value;
         return;
       }
+      if (partial && selected) {
+        editing.value = { ...selected, ...partial.saved };
+        pendingCapture ||= partial.capture;
+        dialogError.value = message('bookmarks.errors.saved_but_move_failed', {
+          error: partial.error,
+        });
+        return;
+      }
       bookmarkDialog.value = false;
       if (capture) {
         capturing.value = true;
         try {
-          await updateImages(idResult.id, url);
+          await updateImages(idResult.id, normalizeUrl(url));
         } catch (error) {
           notice.value = message('bookmarks.notices.saved_with_warning', {
             error: errorMessage(error),

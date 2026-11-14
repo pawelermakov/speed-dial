@@ -124,6 +124,7 @@
   "bookmarks.errors.item_missing": "This item no longer exists.",
   "bookmarks.errors.list_changed_before_drop": "The list changed; drag the item again.",
   "bookmarks.errors.list_changed_before_move": "The list changed; try moving the item again.",
+  "bookmarks.errors.saved_but_move_failed": "Bookmark details were saved. Could not move the bookmark: {error}",
   "bookmarks.errors.open_failed": "Could not open bookmarks. Check the extension’s permission. {error}",
   "bookmarks.errors.unavailable": "The bookmark is unavailable.",
   "bookmarks.errors.url_changed": "The bookmark address has changed.",

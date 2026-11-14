@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { useUiI18n } from '../../../common/i18n';
+import { normalizeUrl } from '../../../common/helpers/url';
 
-import { ref, nextTick, onMounted, onUnmounted } from 'vue';
+import { computed, ref, nextTick, onMounted, onUnmounted } from 'vue';
 import type { Bookmark, Folder } from '../entities/models';
 const { t: $t } = useUiI18n();
 
@@ -17,6 +18,15 @@ const emit = defineEmits<{ close: []; action: [name: string] }>();
 const menu = ref<HTMLElement>();
 const left = ref(props.x);
 const top = ref(props.y);
+const canUpdateThumbnail = computed(() => {
+  if (!props.bookmark) return false;
+  try {
+    normalizeUrl(props.bookmark.url);
+    return true;
+  } catch {
+    return false;
+  }
+});
 onMounted(async () => {
   await nextTick();
   const box = menu.value!.getBoundingClientRect();
@@ -107,7 +117,12 @@ function keys(event: KeyboardEvent) {
         <button tabindex="-1" role="menuitem" @click="emit('action', 'edit')">
           {{ $t('bookmarks.edit.title') }}
         </button>
-        <button tabindex="-1" role="menuitem" @click="emit('action', 'thumbnail')">
+        <button
+          v-if="canUpdateThumbnail"
+          tabindex="-1"
+          role="menuitem"
+          @click="emit('action', 'thumbnail')"
+        >
           {{ $t('thumbnails.update.action') }}
         </button>
         <button

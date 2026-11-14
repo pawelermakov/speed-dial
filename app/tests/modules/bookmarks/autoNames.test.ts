@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { AutoNameStore } from '../../../modules/bookmarks/adapters/storage/autoNames';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DialDatabase } from '../../../common/infrastructure/database';
 import { MockBookmarks } from '../../helpers/bookmarksMock';
 import { t } from '../../helpers/i18n';
@@ -38,6 +38,28 @@ it('creates directly in the selected folder and rejects foreign/stale parents', 
     module.actions.add({ url: 'example.com', title: '', parentId: 'missing' }),
   ).rejects.toThrow();
   expect(await module.actions.autoNameTicket(id)).toBeDefined();
+});
+it('keeps an external change protected when retrying a partial edit', async () => {
+  const folder = await api.create({ parentId: 'other', title: 'Work' });
+  const id = await module.actions.add({ url: 'https://old.example/', title: 'Old' });
+  const move = vi.spyOn(api, 'move').mockRejectedValueOnce(new Error('Move refused'));
+  const request = { id, url: 'https://new.example/', title: 'New', parentId: folder.id };
+  const partial = await module.actions.edit(request);
+  expect(partial).toMatchObject({
+    saved: { url: request.url, title: request.title, parentId: 'other' },
+    capture: true,
+    error: 'Move refused',
+  });
+  const saved = typeof partial === 'object' ? partial.saved : undefined;
+  await api.update(id, { title: 'External change' });
+  await expect(module.actions.edit({ ...request, expected: saved })).rejects.toThrowLocalized(
+    'другом окне',
+  );
+  expect(move).toHaveBeenCalledTimes(1);
+  expect(await module.source.node(id)).toMatchObject({
+    title: 'External change',
+    parentId: 'other',
+  });
 });
 it('applies a trustworthy captured title once and preserves explicit domain names and unmarked bookmark titles', async () => {
   for (const title of ['', 'example.com']) {
@@ -199,6 +221,29 @@ it('preserves pending automatic names and assets when only the folder changes', 
   expect((await module.actions.autoNameTicket(id))?.token).toBe(ticket?.token);
   expect((await module.source.node(id)).parentId).toBe(folder.id);
 });
+it.each(['chrome://settings/', 'about:config', 'file:///C:/Manual%20v2.pdf'])(
+  'renames and moves a native bookmark while preserving %s',
+  async (url) => {
+    const folder = await api.create({ parentId: 'other', title: 'Work' });
+    const { id } = await api.create({ parentId: 'other', url, title: 'Original' });
+    const update = vi.spyOn(api, 'update');
+    const edit = { id, url, title: 'Renamed', parentId: folder.id };
+
+    await expect(module.actions.edit(edit)).resolves.toBe(false);
+    expect(update).toHaveBeenCalledExactlyOnceWith(id, { title: 'Renamed' });
+    expect(await module.source.node(id)).toMatchObject({
+      url,
+      title: 'Renamed',
+      parentId: folder.id,
+    });
+    expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+
+    await expect(module.actions.edit({ ...edit, url: 'about:downloads' })).rejects.toThrowLocalized(
+      'Разрешены только HTTP/HTTPS адреса',
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+  },
+);
 it('preserves automatic titles through native intermediate URL/title change events', async () => {
   for (const titleFirst of [true, false]) {
     const id = await module.actions.add({ url: 'old.example', title: '' });

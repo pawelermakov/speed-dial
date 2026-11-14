@@ -111,7 +111,7 @@ export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort
 }
 export interface IBookmarkActions {
   add(input: { url: string; title: string; parentId?: string }): Promise<string>;
-  edit(input: EditBookmarkInput): Promise<boolean>;
+  edit(input: EditBookmarkInput): Promise<boolean | PartialBookmarkEdit>;
   autoNameTicket(id: string): Promise<AutoNameTicket | undefined>;
   applyCapturedTitle(
     id: string,
@@ -142,6 +142,11 @@ export interface EditBookmarkInput {
   parentId?: string;
   titleEdited?: boolean;
   expected?: { url: string; title: string; parentId: string };
+}
+export interface PartialBookmarkEdit {
+  saved: NonNullable<EditBookmarkInput['expected']>;
+  capture: boolean;
+  error: MessageText;
 }
 export interface BookmarkActionsDependencies {
   source: BookmarkSourcePort;
