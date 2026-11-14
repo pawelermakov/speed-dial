@@ -28,3 +28,7 @@ test-results/
 .browser-test/
 *.zip
 web-ext.config.ts
+
+# Local audit materials
+/Speed-Dial-X-audit-final.md
+/Speed-Dial-X-audit-report.md

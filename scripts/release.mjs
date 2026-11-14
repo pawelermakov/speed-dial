@@ -9,6 +9,7 @@ const repo = 'pawelermakov/speed-dial';
 const repoUrl = 'https://github.com/' + repo;
 const tag = 'current';
 const tagRef = 'refs/tags/' + tag;
+const lockRef = 'refs/tags/speed-dial-current-release-lock';
 const title = 'Speed Dial';
 const browsers = { chrome: 3, firefox: 2 };
 const assetName = (browser) => `speed-dial-${browser}.zip`;
@@ -253,6 +254,7 @@ export async function release(execute = run) {
   const temp = await mkdtemp(join('.output', 'release-'));
   const finished = [];
   let stage;
+  let locked = false;
   try {
     const config = join(temp, 'release.config.mjs');
     await writeFile(
@@ -302,6 +304,16 @@ export async function release(execute = run) {
     if (git('rev-parse', '--verify', 'HEAD^{commit}') !== sha)
       throw new Error('HEAD изменился во время сборки.');
     checkPublished();
+    try {
+      // Create-only on GitHub, including when both runs publish the same commit.
+      api('/git/refs', ['--method', 'POST', '-f', `ref=${lockRef}`, '-f', `sha=${sha}`]);
+      locked = true;
+    } catch (error) {
+      throw new Error(
+        `Не удалось заблокировать выпуск current. Проверьте тег ${lockRef} и наличие другого процесса выпуска. ${error.message}`,
+        { cause: error },
+      );
+    }
     const refreshed = getRelease();
     if (revision(refreshed) !== revision(current) || remoteTag(pushUrl).object !== oldTag.object) {
       throw new Error('Релиз или тег current изменился во время сборки. Повторите выпуск.');
@@ -341,6 +353,17 @@ export async function release(execute = run) {
         return draft.id;
       });
     }
+    const releasePath = `/releases/${id}`;
+    const verifyDraft = (item) => {
+      if (item?.id !== id || item.tag_name !== tag || item.draft !== true || item.immutable)
+        throw new Error('GitHub не подтвердил изменяемый черновик current.');
+      return item;
+    };
+    if (current && !current.draft) {
+      publishStep('перевод current в черновик', () =>
+        verifyDraft(api(releasePath, ['--method', 'PATCH', '-F', 'draft=true'])),
+      );
+    }
     const verifyAssets = (item) => {
       if (
         item.id !== id ||
@@ -360,11 +383,12 @@ export async function release(execute = run) {
         throw new Error('GitHub не подтвердил оба ZIP с ожидаемыми именами, размерами и хешами.');
     };
     for (const asset of assets) {
-      publishStep(`загрузка ${asset.name}`, () =>
-        releaseCommand('upload', asset.path, '--clobber'),
-      );
+      publishStep(`загрузка ${asset.name}`, () => {
+        verifyDraft(api(releasePath));
+        releaseCommand('upload', asset.path, '--clobber');
+      });
     }
-    publishStep('проверка загруженных ZIP', () => verifyAssets(api(`/releases/${id}`)));
+    publishStep('проверка загруженных ZIP', () => verifyAssets(verifyDraft(api(releasePath))));
     publishStep('сверка тега current с HEAD', () => {
       if (oldTag.commit !== sha) {
         pushTag();
@@ -372,14 +396,18 @@ export async function release(execute = run) {
       if (remoteTag(pushUrl).commit !== sha)
         throw new Error('Удалённый тег current не совпадает с HEAD.');
     });
-    publishStep('публикация метаданных и Latest', () =>
-      api(`/releases/${id}`, [
+    publishStep('проверка метаданных черновика', () => {
+      const draft = verifyDraft(
+        api(releasePath, ['--method', 'PATCH', '-f', `name=${title}`, '-f', `body=${notes}`]),
+      );
+      verifyAssets(draft);
+      if (draft.name !== title || draft.body !== notes || remoteTag(pushUrl).commit !== sha)
+        throw new Error('GitHub не подтвердил метаданные или тег current.');
+    });
+    publishStep('публикация Latest', () =>
+      api(releasePath, [
         '--method',
         'PATCH',
-        '-f',
-        `name=${title}`,
-        '-f',
-        `body=${notes}`,
         '-F',
         'draft=false',
         '-F',
@@ -413,7 +441,24 @@ export async function release(execute = run) {
     }
     throw error;
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    try {
+      if (locked) {
+        git(
+          'push',
+          '--no-follow-tags',
+          `--force-with-lease=${lockRef}:${sha}`,
+          pushUrl,
+          `:${lockRef}`,
+        );
+      }
+    } catch (error) {
+      console.error(
+        `Не удалось снять блокировку выпуска ${lockRef}: ${error.message}. Удалите тег только после проверки, что выпуск завершился.`,
+      );
+      process.exitCode = 1;
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   }
 }
 

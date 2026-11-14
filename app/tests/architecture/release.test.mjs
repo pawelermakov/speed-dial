@@ -44,6 +44,8 @@ test('release creates and updates one object, stopping before tag updates on upl
   let builds = 0;
   let creates = 0;
   let pushes = 0;
+  let lock = '';
+  const lockRef = 'refs/tags/speed-dial-current-release-lock';
   const source = JSON.parse(readFileSync('manifest.json', 'utf8'));
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
   const execute = (program, args) => {
@@ -87,6 +89,13 @@ test('release creates and updates one object, stopping before tag updates on upl
           return remoteTag ? remoteTag + '\trefs/tags/current' : '';
         case 'push':
           if (args.includes('--dry-run')) return;
+          if (args.at(-1) === ':' + lockRef) {
+            assert.equal(lock, sha);
+            assert.ok(args.includes(`--force-with-lease=${lockRef}:${lock}`));
+            lock = '';
+            return;
+          }
+          assert.equal(lock, sha);
           assert.ok(args.includes(`--force-with-lease=refs/tags/current:${remoteTag}`));
           assert.equal(args.at(-1), sha + ':refs/tags/current');
           pushes++;
@@ -98,11 +107,13 @@ test('release creates and updates one object, stopping before tag updates on upl
     if (args[0] === 'auth') return '';
     if (args[0] === 'release') {
       assert.equal(args[1], 'upload');
+      assert.equal(lock, sha);
       const path = args.at(-2);
       const name = path.split(/[/\\]/).at(-1);
       uploadCount++;
-      if (fail === 'upload' && name.endsWith('firefox.zip')) throw new Error('Upload failed');
+      assert.equal(current.draft, true);
       current.assets = current.assets.filter((item) => item.name !== name);
+      if (fail === name) throw new Error('Upload failed');
       current.assets.push({ name, state: 'uploaded', size: readFileSync(path).length });
       return;
     }
@@ -111,9 +122,18 @@ test('release creates and updates one object, stopping before tag updates on upl
     if (!endpoint)
       return JSON.stringify({ full_name: 'pawelermakov/speed-dial', permissions: { push: true } });
     if (endpoint === '/immutable-releases') return fail === 'immutable' ? '{"enabled":true}' : null;
+    if (endpoint === '/git/refs') {
+      assert.ok(args.includes('POST'));
+      assert.ok(args.includes('ref=' + lockRef));
+      assert.ok(args.includes('sha=' + sha));
+      if (lock) throw new Error('Reference already exists (HTTP 422)');
+      lock = sha;
+      return JSON.stringify({ ref: lockRef, object: { sha } });
+    }
     if (endpoint.startsWith('/rulesets?')) return '[[]]';
     if (endpoint.startsWith('/releases?')) return JSON.stringify([current ? [current] : []]);
     if (endpoint === '/releases') {
+      assert.equal(lock, sha);
       creates++;
       assert.ok(args.includes('POST'));
       assert.ok(args.includes('tag_name=current'));
@@ -123,10 +143,26 @@ test('release creates and updates one object, stopping before tag updates on upl
       return JSON.stringify(current);
     }
     if (args.includes('PATCH')) {
-      current.name = args.find((arg) => arg.startsWith('name=')).slice(5);
-      current.body = args.find((arg) => arg.startsWith('body=')).slice(5);
-      current.draft = false;
-      assert.ok(args.includes('make_latest=true'));
+      assert.equal(lock, sha);
+      assert.equal(endpoint, '/releases/9');
+      if (args.includes('draft=true')) {
+        if (fail === 'hide') return JSON.stringify(current);
+        current.draft = true;
+      }
+      const name = args.find((arg) => arg.startsWith('name='));
+      if (name) {
+        assert.equal(current.draft, true);
+        current.name = name.slice(5);
+        current.body = args.find((arg) => arg.startsWith('body=')).slice(5);
+      }
+      if (args.includes('draft=false')) {
+        assert.ok(args.includes('make_latest=true'));
+        assert.equal(current.draft, true);
+        assert.equal(current.assets.length, 2);
+        assert.ok(current.body.includes(sha));
+        assert.equal(remoteTag, sha);
+        current.draft = false;
+      }
     }
     assert.ok(['/releases/9', '/releases/latest'].includes(endpoint));
     return JSON.stringify(current);
@@ -144,19 +180,52 @@ test('release creates and updates one object, stopping before tag updates on upl
     assert.equal(creates + pushes + uploadCount, 0);
   }
   assert.equal(builds, 3);
-  fail = 'upload';
+  fail = undefined;
+  for (const owner of [sha, 'x'.repeat(40)]) {
+    lock = owner;
+    await assert.rejects(release(execute), /Reference already exists/);
+    assert.equal(lock, owner);
+    assert.equal(creates + pushes + uploadCount, 0);
+    lock = '';
+  }
+  fail = 'speed-dial-firefox.zip';
   await assert.rejects(release(execute), /загрузка speed-dial-firefox.zip.*подтверждены/is);
   assert.equal(pushes, 0);
   assert.equal(current.draft, true);
+  assert.equal(lock, '');
   fail = undefined;
   await release(execute);
   assert.equal(pushes, 1);
   assert.equal(current.draft, false);
   sha = 'b'.repeat(40);
-  await release(execute);
-  assert.equal(remoteTag, sha);
+  fail = 'hide';
+  const previous = structuredClone(current);
+  await assert.rejects(release(execute), /перевод current в черновик/);
+  assert.deepEqual(current, previous);
+  for (const browser of ['chrome', 'firefox']) {
+    const previousSha = remoteTag;
+    const previousBody = current.body;
+    const previousPushes = pushes;
+    fail = 'speed-dial-' + browser + '.zip';
+    await assert.rejects(release(execute), /Upload failed/);
+    assert.equal(current.draft, true);
+    assert.equal(
+      current.assets.some((item) => item.name === fail),
+      false,
+    );
+    assert.equal(current.body, previousBody);
+    assert.equal(remoteTag, previousSha);
+    assert.equal(pushes, previousPushes);
+    assert.equal(lock, '');
+    fail = undefined;
+    await release(execute);
+    assert.equal(remoteTag, sha);
+    assert.equal(current.draft, false);
+    sha = 'c'.repeat(40);
+  }
   await release(execute);
   assert.equal(creates, 1);
-  assert.equal(pushes, 2);
+  assert.equal(pushes, 3);
   assert.equal(current.assets.length, 2);
+  assert.equal(lock, '');
 });

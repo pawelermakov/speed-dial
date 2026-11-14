@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    branches:
+      - '**'
+    tags-ignore:
+      - speed-dial-current-release-lock
   pull_request:
 
 permissions:
