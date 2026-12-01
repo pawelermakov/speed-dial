@@ -23,7 +23,7 @@ export interface BookmarksPort {
 }
 export interface RootPort {
   getValue(): Promise<string | null>;
-  setValue(value: string, explicit?: boolean): Promise<void>;
+  setValue(value: string, explicit?: boolean, scope?: string | null): Promise<void>;
   watch?(callback: (id: string | null) => void | Promise<void>): () => void;
 }
 
@@ -105,7 +105,7 @@ export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort
   choices(): Promise<FolderChoice[]>;
   folder(id: string): Promise<BookmarkNode>;
   adoptRoot(id: string | null): Promise<void>;
-  selectRoot(id: string): Promise<void>;
+  selectRoot(id: string, scope?: string | null): Promise<void>;
   initialize(): Promise<void>;
   prepareRead(): (choices: FolderChoice[]) => Promise<BookmarksView>;
 }

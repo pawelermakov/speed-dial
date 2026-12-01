@@ -63,7 +63,7 @@ export interface ISettingsService {
   getValue(): Promise<SettingsEnvelope | null>;
   watch(callback: (value: SettingsEnvelope | null) => void): () => void;
   saveSettings(input: SaveSettingsInput): Promise<void>;
-  patchSettings(patch: Partial<Settings>): Promise<Settings>;
+  patchSettings(patch: Partial<Settings>, syncScope?: string | null): Promise<Settings>;
   saveSearchProvider(searchProvider: SearchProviderId): Promise<void>;
 }
 export interface SaveSettingsInput {

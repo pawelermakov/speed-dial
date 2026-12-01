@@ -107,7 +107,6 @@ export class SettingsSync {
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
   private accountScope: string | null = null;
-  private keepLocalFolder = false;
   private offerMissingSettings = false;
   private lastWrite = 0;
   private flushing?: Promise<void>;
@@ -124,8 +123,13 @@ export class SettingsSync {
   }
   private async publish(patch: Partial<SyncState>) {
     const state = { ...this.state, ...patch };
+    if (!state.confirm) state.localChanges = false;
     await this.ports.local.set({ [syncStateKey]: state });
     this.state = state;
+  }
+  private confirmation(unassigned: SettingsOutbox | null, root?: PendingRootSelection) {
+    const localChanges = !!unassigned || root?.scope === null;
+    return { confirm: localChanges || this.offerMissingSettings, localChanges };
   }
   private settings(local: Record<string, unknown>): Settings {
     return storedSettings((local.settings as { value?: unknown } | undefined)?.value);
@@ -196,7 +200,10 @@ export class SettingsSync {
       Math.max(500, this.lastWrite + 2200 - this.now()),
     );
   }
-  private async failure(error?: unknown, status?: Pick<SyncState, 'confirm' | 'scope'>) {
+  private async failure(
+    error?: unknown,
+    status?: Pick<SyncState, 'confirm' | 'scope' | 'resumeScope'>,
+  ) {
     // Browser error strings may contain submitted data. Keep the public reason
     // bounded and free of account identifiers or user content.
     const quota = error instanceof Error && /quota|max_write|max_items/i.test(error.message);
@@ -209,15 +216,16 @@ export class SettingsSync {
       }),
     });
   }
-  private async pauseSync(error?: unknown) {
+  private async pauseSync(error?: unknown, observedScope?: string | null) {
     this.cloudReady = false;
-    await this.failure(error, { confirm: false, scope: null });
+    const resumeScope = observedScope === null ? this.state.scope : null;
+    await this.failure(error, { confirm: false, scope: null, resumeScope });
   }
   private async verifiedScope(epoch: number) {
     const scope = await this.ports.account();
     if (epoch !== this.epoch) return null;
     if (scope !== null && scope === this.accountScope) return scope;
-    await this.pauseSync();
+    await this.pauseSync(undefined, scope);
     return null;
   }
   private async pendingRoot() {
@@ -241,15 +249,14 @@ export class SettingsSync {
       ) {
         await this.clearPendingRoot(selection, epoch);
       } else {
-        this.keepLocalFolder = false;
         if (selection.scope === null && this.accountScope !== null)
-          await this.publish({ confirm: true });
+          await this.publish({ confirm: true, localChanges: true });
         if (schedulePending && selection.scope === this.accountScope && this.accountScope !== null)
           this.changed();
         return;
       }
     }
-    if (epoch === this.epoch && !this.keepLocalFolder) await this.restoreFolder(epoch);
+    if (epoch === this.epoch) await this.restoreFolder(epoch);
   }
   private async loadCloud(epoch: number, confirmMissing: boolean, schedulePending = true) {
     if (!(await this.verifiedScope(epoch))) return;
@@ -268,9 +275,10 @@ export class SettingsSync {
     const hasPendingWrite = !!pending || root?.scope === this.accountScope;
     await this.publish({
       ...(!hasPendingWrite ? { error: '' } : {}),
-      confirm: !!unassigned || this.offerMissingSettings || root?.scope === null,
+      ...this.confirmation(unassigned, root),
       folder: '',
       scope: this.accountScope,
+      resumeScope: null,
     });
     if (epoch === this.epoch) await this.resumeFolder(epoch, schedulePending);
     if (
@@ -286,7 +294,8 @@ export class SettingsSync {
     const scope = await this.ports.account();
     if (epoch !== this.epoch) return null;
     if (scope === null) {
-      if (this.cloudReady || this.state.scope !== null || !this.state.error) await this.pauseSync();
+      if (this.cloudReady || this.state.scope !== null || !this.state.error)
+        await this.pauseSync(undefined, scope);
       return null;
     }
     const switched = scope !== this.accountScope;
@@ -299,9 +308,8 @@ export class SettingsSync {
     } else {
       if (switched) {
         this.cloudReady = false;
-        this.keepLocalFolder = false;
         this.offerMissingSettings = false;
-        await this.publish({ confirm: false, scope: null });
+        await this.publish({ confirm: false, scope: null, resumeScope: null });
         if (!(await this.observeAccount(epoch, scope))) return null;
       }
       const local = await this.ports.local.get(['settings']);
@@ -428,17 +436,17 @@ export class SettingsSync {
           const pending = await this.pendingRoot();
           if (epoch !== this.epoch) return;
           if (this.hasAllSettings()) this.offerMissingSettings = false;
-          const confirm = !!unassigned || pending?.scope === null || this.offerMissingSettings;
+          const confirmation = this.confirmation(unassigned, pending);
           if (scopedRoot && !rootLocator && pending?.token === scopedRoot.token) {
             if (folderReadFailed)
               await this.publish({
-                confirm,
+                ...confirmation,
                 error: message('sync.folder.check_failed'),
                 folder: message('sync.folder.selected_but_path_unavailable'),
               });
             else
               await this.publish({
-                confirm,
+                ...confirmation,
                 error: '',
                 folder: message('sync.folder.path_unavailable'),
               });
@@ -453,7 +461,7 @@ export class SettingsSync {
                     : message('sync.folder.local_selection_required_elsewhere'),
                 }
               : {}),
-            confirm,
+            ...confirmation,
           });
         } catch (error) {
           if (epoch !== this.epoch) return;
@@ -506,13 +514,16 @@ export class SettingsSync {
     if (!queued || epoch !== this.epoch) return;
     this.cloud = cloud;
     if (this.hasAllSettings()) this.offerMissingSettings = false;
-    const confirm = !!queued.unassigned || root?.scope === null || this.offerMissingSettings;
-    if (this.state.confirm !== confirm) await this.publish({ confirm });
+    const confirmation = this.confirmation(queued.unassigned, root);
+    if (
+      this.state.confirm !== confirmation.confirm ||
+      this.state.localChanges !== confirmation.localChanges
+    )
+      await this.publish(confirmation);
     if (epoch === this.epoch && Object.hasOwn(updates, folderKey)) {
       if (updates[folderKey] !== undefined && !validLocator(updates[folderKey])) {
         await this.publish({ folder: message('sync.folder.invalid_path') });
       } else {
-        this.keepLocalFolder = false;
         await this.resumeFolder(epoch);
       }
     }
@@ -619,7 +630,7 @@ export class SettingsSync {
         const scope = await this.ports.account();
         if (epoch !== this.epoch) return;
         if (scope !== this.accountScope) {
-          if (cloudWasReady) await this.pauseSync();
+          if (cloudWasReady) await this.pauseSync(undefined, scope);
           // Keep the native change bound to the previously verified source during an outage.
           if (scope !== null || epoch !== this.epoch) return;
         }
@@ -628,7 +639,7 @@ export class SettingsSync {
         if (this.cloudReady) await this.resumeFolder(epoch);
         return;
       }
-      if (epoch !== this.epoch || this.keepLocalFolder) return;
+      if (epoch !== this.epoch) return;
       if (await this.queueSourceChange(epoch, changedId, cloudWasReady)) return;
       if (epoch === this.epoch && this.cloudReady) await this.restoreFolder(epoch);
     });
@@ -673,14 +684,13 @@ export class SettingsSync {
     this.cloud = {};
     this.cloudReady = false;
     this.needsFlush = false;
-    this.keepLocalFolder = false;
     this.offerMissingSettings = false;
     clearTimeout(this.timer);
     const epoch = this.epoch;
     return this.serial(async () => {
       if (epoch !== this.epoch) return;
       try {
-        await this.publish({ confirm: false, scope: null });
+        await this.publish({ confirm: false, scope: null, resumeScope: null });
         if (!(await this.observeAccount(epoch))) return;
         await this.loadCloud(epoch, true);
       } catch (error) {
@@ -703,7 +713,7 @@ export class SettingsSync {
       await this.flush();
     }
   }
-  confirmLocal({ transfer, scope: expectedScope }: SyncConfirmation) {
+  confirmLocal({ transfer, scope: expectedScope, localChanges = false }: SyncConfirmation) {
     const epoch = this.epoch;
     return this.serial(async () => {
       // Read again so already synced fields keep their cloud values unless
@@ -731,6 +741,8 @@ export class SettingsSync {
           const unassignedRoot = root?.scope === null;
           const migrate = this.offerMissingSettings;
           if (!migrate && !unassigned && !unassignedRoot) return;
+          // A prompt about missing fields cannot approve overwriting existing Sync data.
+          if (localChanges !== this.confirmation(unassigned, root).localChanges) return;
           const upload: Partial<Settings> = pending?.scope === scope ? { ...pending.patch } : {};
           if (transfer) Object.assign(upload, unassigned?.patch);
           for (const key of settingKeys) {
@@ -763,17 +775,17 @@ export class SettingsSync {
                 ? { [pendingRootKey]: initialRoot }
                 : {}),
           });
-          return { declinedRoot: unassignedRoot && !transfer };
+          return true;
         });
         if (epoch !== this.epoch || !decision) return false;
         this.cloud = remote;
         this.offerMissingSettings = false;
-        if (decision.declinedRoot) this.keepLocalFolder = true;
         this.changed();
+        // The confirmation read may already include a folder change whose event is still queued.
+        await this.resumeFolder(epoch);
         const root = await this.pendingRoot();
-        if (epoch !== this.epoch) return false;
-        if (root) await this.resumeFolder(epoch);
-        if (epoch === this.epoch) await this.publish({ confirm: root?.scope === null });
+        if (epoch === this.epoch && this.cloudReady)
+          await this.publish(this.confirmation(null, root));
         return epoch === this.epoch;
       } catch (error) {
         if (epoch === this.epoch) await this.pauseSync(error);

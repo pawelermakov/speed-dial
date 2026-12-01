@@ -62,12 +62,14 @@ export class SettingsService implements ISettingsService {
   saveSearchProvider = async (searchProvider: SearchProviderId) => {
     await this.patchSettings({ searchProvider });
   };
-  patchSettings = async (patch: Partial<Settings>): Promise<Settings> => {
+  patchSettings: ISettingsService['patchSettings'] = async (patch, syncScope) => {
     if (Object.keys(patch).some((key) => !Object.hasOwn(defaults, key)))
       throw this.ports.error(message('validation.settings.unknown_field'));
     const current = this.ports.validate((await this.ports.storage.getValue())?.value);
     const next = this.ports.validate({ ...current, ...patch });
-    await this.saveSettings({ settings: next });
+    if (typeof syncScope === 'string' && (await this.sync.getStatus()).scope !== syncScope)
+      throw this.ports.error(message('sync.errors.account_changed_before_save'));
+    await this.saveSettings({ settings: next, syncScope });
     return next;
   };
 }

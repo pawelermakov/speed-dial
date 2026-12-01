@@ -91,7 +91,7 @@ async function confirm(transfer: boolean) {
   if (!scope || confirming.value || checking.value) return;
   confirming.value = true;
   try {
-    await sync.request('confirm', { transfer, scope });
+    await sync.request('confirm', { transfer, scope, localChanges: !!state.value?.localChanges });
   } finally {
     confirming.value = false;
   }
@@ -178,7 +178,13 @@ onUnmounted(() => {
       </button>
     </div>
     <div v-if="confirmationScope" :key="confirmationScope" class="sync-notice ui-caption mt-3">
-      <p>{{ $t('sync.confirmation.description') }}</p>
+      <p>
+        {{
+          state?.localChanges
+            ? $t('sync.confirmation.changes')
+            : $t('sync.confirmation.description')
+        }}
+      </p>
       <div class="grid gap-2 mt-3">
         <button
           type="button"
@@ -195,7 +201,11 @@ onUnmounted(() => {
           :disabled="checking || confirming"
           @click="confirm(false)"
         >
-          <span class="ui-action-label">{{ $t('sync.confirmation.use_defaults') }}</span>
+          <span class="ui-action-label">{{
+            state?.localChanges
+              ? $t('sync.confirmation.use_sync')
+              : $t('sync.confirmation.use_defaults')
+          }}</span>
         </button>
       </div>
     </div>

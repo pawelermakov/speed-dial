@@ -33,6 +33,7 @@ export function parseSettingsSyncMessage(value: unknown): IncomingSyncMessage | 
         typeof decision !== 'object' ||
         !('transfer' in decision) ||
         typeof decision.transfer !== 'boolean' ||
+        ('localChanges' in decision && typeof decision.localChanges !== 'boolean') ||
         !('scope' in decision) ||
         typeof decision.scope !== 'string' ||
         !/^(?:[a-f0-9]{64}|signed-out|firefox-profile)$/.test(decision.scope)
@@ -41,7 +42,13 @@ export function parseSettingsSyncMessage(value: unknown): IncomingSyncMessage | 
       return {
         type: 'settings-sync',
         action: 'confirm',
-        value: { transfer: decision.transfer, scope: decision.scope },
+        value: {
+          transfer: decision.transfer,
+          scope: decision.scope,
+          ...('localChanges' in decision && typeof decision.localChanges === 'boolean'
+            ? { localChanges: decision.localChanges }
+            : {}),
+        },
       };
     }
     default:

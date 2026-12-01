@@ -8,6 +8,7 @@ import {
   instrumentedFixture,
 } from '../helpers/extension-driver.mjs';
 import { uiAssertions } from '../helpers/ui-assertions.mjs';
+import { switchDuringAccountLookup } from '../helpers/sync-helpers.mjs';
 
 const prelude = () => {
   window.bookmarkWrites = [];
@@ -155,6 +156,9 @@ await runSharedScenario(
       const bu = uiAssertions(b);
       await bu.value(width, '80');
       await bu.value(space, '12');
+      const consent = '.sync-notice:not([role=alert])';
+      await bu.containsText(consent, 'недостающие настройки Sync');
+      await bu.containsText(consent, 'По умолчанию');
       const transferLocal = await bu.byText('.sync-action', 'Перенести локальные');
       await bu.disabled(transferLocal, false);
       await b.click(transferLocal);
@@ -323,6 +327,8 @@ await runSharedScenario(
         await b.poll(() => local(b, 'settingsSyncPendingRoot.v1')).toBeNull();
         await b.poll(async () => (await local(b, 'settingsSyncState'))?.confirm).toBe(true);
         await accountUi.text('.sync-email', accountA.email);
+        await accountUi.containsText(consent, 'могут заменить настройки и выбор папки в Sync');
+        await accountUi.containsText(consent, 'Использовать данные Sync');
         const transfer = await accountUi.byText('.sync-action', 'Перенести локальные');
         await accountUi.disabled(transfer, false);
         await setAccount(accountB);
@@ -345,9 +351,113 @@ await runSharedScenario(
         await b.fill(space, '14');
         await b.poll(async () => (await cloud(b))['settings.v1.space']).toBe(14);
         await accountUi.text('.sync-email', accountB.email);
+        const previous = await cloud(b);
+        const alert = '.settings [role=alert]';
+        const accountChanged = 'Аккаунт Sync изменился или недоступен';
+        await switchDuringAccountLookup(
+          b,
+          () => b.fill(width, '81'),
+          () => setAccount(accountA),
+        );
+        await accountUi.containsText(alert, accountChanged);
+        await accountUi.text('.sync-email', accountA.email);
+        await accountUi.value(width, '91');
+        assert.deepEqual(await cloud(b), previous);
+        assert.equal((await local(b, 'settings')).value.width, 91);
+        await b.fill(width, '86');
+        await b.poll(async () => (await cloud(b))['settings.v1.width']).toBe(86);
+        await accountUi.count(alert, 0);
+
+        await switchDuringAccountLookup(
+          b,
+          () => accountUi.select('#bookmark-folder', restartFolder.parentId),
+          () => setAccount(accountB),
+        );
+        await accountUi.containsText(alert, accountChanged);
+        await accountUi.text('.sync-email', accountB.email);
+        await accountUi.value('#bookmark-folder', restartFolder.id);
+        assert.equal(await local(b, 'rootFolderId'), restartFolder.id);
+        assert.equal(await local(b, 'settingsSyncPendingRoot.v1'), null);
+        assert.deepEqual((await cloud(b))['selectedFolder.v1'], previous['selectedFolder.v1']);
+        await accountUi.select('#bookmark-folder', restartFolder.parentId);
+        await b.poll(() => local(b, 'rootFolderId')).toBe(restartFolder.parentId);
+        await b.poll(() => local(b, 'settingsSyncPendingRoot.v1')).toBeNull();
+        await accountUi.count(alert, 0);
+
+        // Identity can show the new account before its first cloud read succeeds.
+        // Neither the old nor the new account owns an edit made in that interval.
+        const beforeFailure = await cloud(b);
+        await b.evaluateBackground((api) => {
+          const original = api.storage.sync.get;
+          api.storage.sync.restoreFixture = () => {
+            api.storage.sync.get = original;
+            delete api.storage.sync.restoreFixture;
+          };
+          api.storage.sync.get = async () => {
+            throw Error('Controlled cloud read failure');
+          };
+        });
+        try {
+          await setAccount(accountA);
+          await retrySync();
+          await accountUi.text('.sync-email', accountA.email);
+          assert.equal((await local(b, 'settingsSyncState')).scope, null);
+          await b.fill(width, '84');
+          await b
+            .poll(async () => (await local(b, 'settingsSyncUnassigned.v1'))?.patch.width)
+            .toBe(84);
+          await switchDuringAccountLookup(
+            b,
+            () => b.fill(space, '15'),
+            () => setAccount(accountB),
+          );
+          await b
+            .poll(async () => (await local(b, 'settingsSyncUnassigned.v1'))?.patch.space)
+            .toBe(15);
+        } finally {
+          await b.evaluateBackground((api) => api.storage.sync.restoreFixture());
+        }
+        await retrySync();
+        await accountUi.text('.sync-email', accountB.email);
+        assert.equal((await local(b, 'settingsSyncState')).confirm, true);
+        assert.deepEqual((await local(b, 'settingsSyncUnassigned.v1')).patch, {
+          width: 84,
+          space: 15,
+        });
+        assert.deepEqual(await cloud(b), beforeFailure);
+        const useSync = await accountUi.byText('.sync-action', 'Использовать данные Sync');
+        await accountUi.disabled(useSync, false);
+        await b.click(useSync);
+        await accountUi.count(consent, 0);
+        await accountUi.value(width, String(beforeFailure['settings.v1.width']));
+        await accountUi.value(space, String(beforeFailure['settings.v1.space']));
+        assert.deepEqual(await cloud(b), beforeFailure);
         await close(b);
       } else {
         assert.equal((await local(b, 'settingsSyncState')).scope, 'firefox-profile');
+        // A saved Firefox GUID resolves in this profile. Declining a local selection
+        // must restore that folder before the next background restart.
+        const remote = await cloud(b);
+        await b.evaluate(
+          (id) =>
+            globalThis.browser.storage.local.set({
+              rootFolderId: id,
+              'settingsSyncPendingRoot.v1': { id, scope: null, token: 'unassigned' },
+            }),
+          restartFolder.parentId,
+        );
+        await open(b);
+        const panel = uiAssertions(b);
+        await panel.value('#bookmark-folder', restartFolder.parentId);
+        await panel.containsText(consent, 'могут заменить настройки и выбор папки в Sync');
+        const useSync = await panel.byText('.sync-action', 'Использовать данные Sync');
+        await panel.disabled(useSync, false);
+        await b.click(useSync);
+        await panel.value('#bookmark-folder', restartFolder.id);
+        await panel.count(consent, 0);
+        assert.equal(await local(b, 'rootFolderId'), restartFolder.id);
+        assert.deepEqual(await cloud(b), remote);
+        await close(b);
       }
       a.caseDone('account-bound-confirmation-and-recovery');
       await a.evaluate(() => {

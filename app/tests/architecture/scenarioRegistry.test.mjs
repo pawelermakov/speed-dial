@@ -34,6 +34,7 @@ test('every browser/UI script is registered or an explicitly named helper', () =
     'app/tests/browser/helpers/ui-assertions.mjs',
     'app/tests/browser/helpers/startup-motion-helpers.mjs',
     'app/tests/browser/helpers/data-management-helpers.mjs',
+    'app/tests/browser/helpers/sync-helpers.mjs',
     'app/tests/browser/helpers/i18n-helpers.mjs',
     'app/tests/browser/helpers/wallpaper-helpers.mjs',
     'app/tests/browser/helpers/text-tile-helpers.mjs',

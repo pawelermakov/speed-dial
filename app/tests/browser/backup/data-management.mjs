@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { runSharedScenario, openExtension } from '../helpers/extension-driver.mjs';
 import { uiAssertions } from '../helpers/ui-assertions.mjs';
+import { switchDuringAccountLookup } from '../helpers/sync-helpers.mjs';
 import {
   openData,
   dataClick,
@@ -575,10 +576,40 @@ async function checkResetAccountChange(driver, exec, until, backup) {
   assert.equal((await retry())?.ok, true);
   const original = await readState();
   assert.equal(original.sync['settings.v1.width'], 72);
+  await chooseBackup(exec, {
+    version: 3,
+    bookmarks: false,
+    entries: [],
+    settings: { ...backup.settings, width: 81 },
+  });
+  await until('return !!document.querySelector(".import-summary");');
+  await switchDuringAccountLookup(
+    driver,
+    () => dataClick(exec, 'Импортировать'),
+    () => setAccount('reset-b'),
+  );
+  await uiAssertions(driver).containsText(
+    '.data-management [role=alert]',
+    'Аккаунт Sync изменился или недоступен. Выберите файл повторно',
+  );
+  assert.equal((await retry())?.ok, true);
+  assert.deepEqual(await readState(), original);
+  await dataClick(exec, 'Назад');
   await dataClick(exec, 'Сбросить настройки и кэш');
   await until(
     'return document.querySelector(".data-management h3")?.textContent.includes("Сбросить");',
   );
+  await switchDuringAccountLookup(
+    driver,
+    () => dataClick(exec, 'Сбросить'),
+    () => setAccount('reset-a'),
+  );
+  await uiAssertions(driver).containsText(
+    '.data-management [role=alert]',
+    'Подтвердите сброс повторно',
+  );
+  assert.equal((await retry())?.ok, true);
+  assert.deepEqual(await readState(), original);
   await driver.evaluate(() => {
     void navigator.locks.request(
       'speed-dial-data',

@@ -4,7 +4,11 @@ export interface SyncState {
   error: MessageText;
   folder: MessageText;
   confirm: boolean;
+  // Local changes made without an account may overwrite values already in Sync.
+  localChanges?: boolean;
   scope: string | null;
+  // Only a temporary Identity outage may resume a previously verified account.
+  resumeScope?: string | null;
 }
 export const syncStateKey = 'settingsSyncState';
 export const outboxKey = 'settingsSyncOutbox.v1';

@@ -67,7 +67,7 @@ export function useNewtabScreen() {
   });
   const backup = useBackupFlow({
     backup: services.backup,
-    getSyncStatus: services.settings.sync.getStatus,
+    captureSyncScope: dial.captureSyncScope,
     source: bookmarkModule.source,
     lock,
     run: dial.run,

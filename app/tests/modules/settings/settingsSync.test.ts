@@ -109,7 +109,12 @@ function fixture(
     readTree,
     readAccount,
     identity,
-    confirm: (transfer: boolean) => c.confirmLocal({ transfer, scope: identity.value! }),
+    confirm: (transfer: boolean) =>
+      c.confirmLocal({
+        transfer,
+        scope: identity.value!,
+        localChanges: (local.values[syncStateKey] as SyncState).localChanges,
+      }),
     deliver: (changes: Record<string, { newValue?: unknown }>) => deliver(sync, c, changes),
     roots,
     selectFolder: async (id: string) => {
@@ -1196,6 +1201,47 @@ function backupFixture(f: ReturnType<typeof fixture>, create: BookmarksDataPort[
 
 describe('account boundaries', () => {
   it.each([{ scope: 'A' }, { scope: null }])(
+    'does not sync a folder chosen for $scope to an account opened while waiting for the data lock',
+    async ({ scope }) => {
+      const storedFolder = locateFolder(tree(), 'a')!;
+      const remote = { [folderKey]: storedFolder };
+      const f = fixture({ rootFolderId: 'a' }, { ...remote }, 'A', withDataLock);
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      await f.c.initialize();
+      const held = withDataLock(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      await entered.promise;
+
+      const selecting = withDataLock(() => f.roots.setValue('b', true, scope));
+      f.identity.value = 'B';
+      f.sync.values = remote;
+      const switching = f.c.accountChanged();
+      release.resolve();
+
+      if (scope === null) {
+        await selecting;
+        expect(f.local.values.rootFolderId).toBe('b');
+        expect(f.local.values[pendingRootKey]).toMatchObject({ id: 'b', scope: null });
+      } else {
+        await expect(selecting).rejects.toMatchObject({
+          localized: { key: 'sync.errors.account_changed_before_save' },
+        });
+        expect(f.local.values.rootFolderId).toBe('a');
+        expect(f.local.values[pendingRootKey]).toBeUndefined();
+      }
+
+      await Promise.all([held, switching]);
+      await f.c.resumeSelectedFolder();
+      await f.c.flush();
+      if (scope === null) expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true });
+      expect(f.sync.values[folderKey]).toEqual(storedFolder);
+      expect(f.sync.set).not.toHaveBeenCalled();
+    },
+  );
+  it.each([{ scope: 'A' }, { scope: null }])(
     'keeps a reset confirmed for $scope out of an account opened while waiting for the data lock',
     async ({ scope }) => {
       const width = syncPrefix + 'width';
@@ -1449,7 +1495,7 @@ describe('account boundaries', () => {
       expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, scope: 'A' });
 
       f.identity.value = 'B';
-      const stale = { scope: 'A', transfer };
+      const stale = { scope: 'A', transfer, localChanges: true };
       expect(await f.c.confirmLocal(stale)).toBe(false);
       await f.c.retry();
       expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, scope: 'B' });
@@ -1512,6 +1558,26 @@ describe('account boundaries', () => {
       expect(settings(f.local).width).toBe(95);
       expect(f.local.values.rootFolderId).toBe('a');
       expect(f.local.values[syncStateKey]).toMatchObject({ error: '', scope: 'A' });
+    },
+  );
+  it.each(['retry', 'accountChanged'] as const)(
+    'forgets the Identity recovery account before a failed cloud read during %s',
+    async (action) => {
+      const f = fixture();
+      await f.c.initialize();
+      f.identity.value = null;
+      await f.c.retry();
+      expect(f.local.values[syncStateKey]).toMatchObject({ scope: null, resumeScope: 'A' });
+      f.identity.value = 'B';
+      f.sync.get.mockRejectedValueOnce(new Error('cloud unavailable'));
+      await f.c[action]();
+      expect(f.local.values[syncStateKey]).toMatchObject({
+        scope: null,
+        resumeScope: null,
+        error: { key: 'sync.errors.saved_locally_retry' },
+      });
+      await f.c.retry();
+      expect(f.local.values[syncStateKey]).toMatchObject({ scope: 'B', resumeScope: null });
     },
   );
   it('clears the outage after an event while keeping unassigned changes for confirmation', async () => {
@@ -1672,38 +1738,110 @@ describe('account boundaries', () => {
     expect(settings(f.local).width).toBe(90);
   });
   it.each([true, false])(
-    'honors the decision to transfer a folder chosen without a known account, transfer=%s',
+    'rejects a stale missing-settings prompt after an unassigned edit, transfer=%s',
+    async (transfer) => {
+      const width = syncPrefix + 'width';
+      const f = fixture(localSettings(), { [width]: 98 });
+      await f.c.initialize();
+      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, localChanges: false });
+      await f.local.set({ [unassignedOutboxKey]: { scope: null, patch: { width: 91 } } });
+      expect(await f.c.confirmLocal({ scope: 'A', transfer, localChanges: false })).toBe(false);
+      await f.c.retry();
+      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, localChanges: true });
+      expect(f.local.values[unassignedOutboxKey]).toMatchObject({ patch: { width: 91 } });
+      expect(f.sync.values[width]).toBe(98);
+      expect(f.sync.set).not.toHaveBeenCalled();
+    },
+  );
+  it.each([true, false])(
+    'applies a new Sync folder read before its change event during confirmation, transfer=%s',
+    async (transfer) => {
+      const width = syncPrefix + 'width';
+      const f = fixture(
+        {
+          ...localSettings({ width: 91 }),
+          rootFolderId: 'a',
+          [unassignedOutboxKey]: { scope: null, patch: { width: 91 } },
+        },
+        { [folderKey]: locateFolder(tree(), 'a'), [width]: 98 },
+      );
+      await f.c.initialize();
+      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, localChanges: true });
+      const updated = locateFolder(tree(), 'b')!;
+      f.sync.values[folderKey] = updated;
+      expect(await f.confirm(transfer)).toBe(true);
+      expect(f.local.values.rootFolderId).toBe('b');
+      expect(settings(f.local).width).toBe(transfer ? 91 : 98);
+      await f.deliver({ [folderKey]: { newValue: updated } });
+      expect(f.local.values.rootFolderId).toBe('b');
+      expect(f.sync.values[folderKey]).toEqual(updated);
+    },
+  );
+  it.each([true, false])(
+    'applies the choice for unassigned settings and folder immediately and after restart, transfer=%s',
     async (transfer) => {
       const cloud = locateFolder(tree(), 'b')!;
       const selection = locateFolder(tree(), 'a')!;
+      const width = syncPrefix + 'width';
       const f = fixture(
         {
+          ...localSettings({ width: 91 }),
           rootFolderId: 'a',
           [pendingRootKey]: { id: 'a', scope: null, token: 'manual' },
+          [unassignedOutboxKey]: { scope: null, patch: { width: 91 } },
         },
-        { [folderKey]: cloud },
+        { [folderKey]: cloud, [width]: 98 },
         null,
       );
       await f.c.initialize();
       f.identity.value = 'A';
       await f.c.retry();
-      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true });
-      await f.confirm(transfer);
+      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: true, localChanges: true });
+      expect(await f.confirm(transfer)).toBe(true);
+      const root = transfer ? 'a' : 'b';
+      const expectedWidth = transfer ? 91 : 98;
+      expect(f.local.values.rootFolderId).toBe(root);
+      expect(settings(f.local).width).toBe(expectedWidth);
+      expect(f.local.values[syncStateKey]).toMatchObject({ confirm: false, localChanges: false });
       await f.c.bookmarksChanged('a');
       await f.c.retry();
       const expected = transfer ? selection : cloud;
+      expect(f.local.values.rootFolderId).toBe(root);
+      expect(f.sync.values[width]).toBe(expectedWidth);
       expect(f.sync.values[folderKey]).toEqual(expected);
       expect(f.local.values[pendingRootKey]).toBeNull();
       f.c.dispose();
 
       const restarted = fixture(f.local.values, f.sync.values);
       await restarted.c.initialize();
+      expect(restarted.local.values.rootFolderId).toBe(root);
+      expect(settings(restarted.local).width).toBe(expectedWidth);
       await restarted.c.bookmarksChanged('a');
       await restarted.c.retry();
       expect(restarted.sync.values[folderKey]).toEqual(expected);
       expect(restarted.sync.set).not.toHaveBeenCalled();
     },
   );
+  it('keeps the local folder while the declined transfer target is unavailable', async () => {
+    const cloud = locateFolder(tree(), 'b')!;
+    const f = fixture(
+      { rootFolderId: 'a', [pendingRootKey]: { id: 'a', scope: null, token: 'manual' } },
+      { [folderKey]: cloud },
+    );
+    f.bookmarks.value[0]!.children![0]!.children![0]!.children = [];
+    await f.c.initialize();
+    expect(await f.confirm(false)).toBe(true);
+    expect(f.local.values.rootFolderId).toBe('a');
+    expect(f.local.values[pendingRootKey]).toBeNull();
+    expect(f.local.values[syncStateKey]).toMatchObject({
+      confirm: false,
+      folder: { key: 'sync.folder.waiting_for_browser' },
+    });
+    f.bookmarks.value = tree();
+    await f.c.bookmarksChanged('b');
+    expect(f.local.values.rootFolderId).toBe('b');
+    expect(f.sync.values[folderKey]).toEqual(cloud);
+  });
   it.each([true, false])(
     'keeps a pending edit when only the folder needs confirmation, transfer=%s',
     async (transfer) => {

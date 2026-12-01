@@ -2,6 +2,7 @@ import type { Settings } from './models';
 export interface SyncConfirmation {
   scope: string;
   transfer: boolean;
+  localChanges?: boolean;
 }
 export type SyncAction = 'initialize' | 'flush' | 'retry' | 'patch' | 'folder' | 'confirm';
 export type SettingsSyncMessage<Patch = Partial<Settings>> =

@@ -2,7 +2,6 @@ import type { ISettingsService } from '../modules/settings';
 import type { IBookmarkActions } from '../modules/bookmarks';
 import type { IAppearanceService } from '../modules/appearance';
 import type { SnapshotReader } from './snapshot';
-import type { SyncClient } from '../modules/settings';
 import type { DataLock } from '../common/infrastructure/browser/interfaces';
 import type { UpdatesPort } from './interfaces';
 
@@ -10,7 +9,7 @@ export interface DialSourcePort {
   readonly rootId: string | null;
   clearSourceNotice?(): void;
   watchRoot(callback: (id: string | null) => void | Promise<void>): () => void;
-  selectRoot(id: string): Promise<void>;
+  selectRoot(id: string, scope: string | null): Promise<void>;
   adoptRoot(id: string | null): Promise<void>;
 }
 export interface DialEventsPort {
@@ -27,7 +26,7 @@ export interface DialDependencies {
   snapshots: SnapshotReader;
   appearance: Pick<IAppearanceService, 'save' | 'readStored'>;
   settings: Pick<ISettingsService, 'getValue' | 'watch' | 'patchSettings'> & {
-    sync: { request: SyncClient };
+    sync: ISettingsService['sync'];
   };
   lock: DataLock;
   updates: UpdatesPort;

@@ -86,4 +86,35 @@ describe('settings persistence ports', () => {
     expect(await service.patchSettings({ width: 85 })).toMatchObject({ width: 85, space: 12 });
     expect(stored.value.space).toBe(12);
   });
+  it('rejects a patch from a different account and keeps an unknown account unassigned', async () => {
+    const stored = { value: { ...defaults, width: 72 } };
+    const commit = vi.fn(async () => async () => {});
+    const prepareWrite = vi.fn(async () => ({ commit }));
+    const service = createSettingsModule({
+      storage: { getValue: async () => stored, prepareWrite },
+      background: {
+        readStored: async () => undefined,
+        save: async () => {},
+        restore: async () => {},
+      },
+      source: { folder: async () => ({}), selectRoot: async () => {} },
+      validate: validateSettings,
+      error: (value) => new LocalizedError(value),
+      errorText: errorMessage,
+    });
+
+    await expect(service.patchSettings({ width: 81 }, 'previous-profile')).rejects.toThrowLocalized(
+      formatMessage(message('sync.errors.account_changed_before_save')),
+    );
+    expect(prepareWrite).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    await expect(service.patchSettings({ width: 84 }, null)).resolves.toMatchObject({ width: 84 });
+    expect(prepareWrite).toHaveBeenCalledExactlyOnceWith(
+      { value: { ...defaults, width: 84 } },
+      false,
+      null,
+    );
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
 });

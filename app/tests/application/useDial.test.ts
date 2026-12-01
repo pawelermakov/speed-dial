@@ -7,7 +7,10 @@ import type { DialUpdate } from '../../services/interfaces';
 import { useDial } from '../../composables/useDial';
 import { useBookmarkActions } from '../../composables/useBookmarkActions';
 import { ref } from 'vue';
-import { defaults } from '../../modules/settings';
+import { defaults, type SyncState } from '../../modules/settings';
+import { withDataLock } from '../../common/infrastructure/browser/dataLock';
+import { LocalizedError } from '../../common/i18n/errors';
+import { message } from '../../common/i18n/messages';
 const state = vi.hoisted(() => ({
   mounted: [] as Array<() => Promise<void>>,
   unmounted: [] as Array<() => void>,
@@ -34,6 +37,12 @@ let appearance: DialDependencies['appearance'];
 let snapshots: DialDependencies['snapshots'];
 let dependencies: DialDependencies;
 const broadcast = (message: DialUpdate) => state.updates.forEach((listener) => listener(message));
+const syncState = (scope: string | null): SyncState => ({
+  scope,
+  error: '',
+  folder: '',
+  confirm: false,
+});
 const snapshot = (title: string) => ({
   tabs: [
     {
@@ -74,7 +83,12 @@ beforeEach(() => {
     watch: vi.fn(() => () => {}),
     patchSettings: vi.fn(async (patch) => ({ ...defaults, ...patch })),
     getValue: vi.fn(async () => ({ value: defaults })),
-    sync: { request: vi.fn(async () => {}) },
+    sync: {
+      request: vi.fn(async () => {}),
+      getStatus: vi.fn(async () => ({ status: 'enabled' as const, email: '', scope: 'A' })),
+      getValue: vi.fn(async () => syncState('A')),
+      watch: vi.fn(() => () => {}),
+    },
   };
   appearance = {
     save: vi.fn(async () => {}),
@@ -308,10 +322,124 @@ describe('browser event refresh lifecycle', () => {
     await state.mounted[0]!();
     preferences.patchSettings = vi.fn().mockResolvedValue({ ...defaults, width: 75 });
     expect(await dial.updateSettings({ width: 75 })).toBe(true);
-    expect(preferences.patchSettings).toHaveBeenCalledWith({ width: 75 });
+    expect(preferences.patchSettings).toHaveBeenCalledWith({ width: 75 }, 'A');
     preferences.patchSettings = vi.fn().mockRejectedValue(new Error('write denied'));
     expect(await dial.updateSettings({ space: 12 })).toBe(false);
     expect(dial.snapshot.value.settings.space).toBe(defaults.space);
+  });
+  it('captures the account for an immediate settings edit before waiting for the data lock', async () => {
+    const queued = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    dependencies.lock = async (job) => {
+      if (held) {
+        queued.resolve();
+        await release.promise;
+      }
+      return job();
+    };
+    let scope = 'A';
+    preferences.sync.getStatus = async () => ({ status: 'enabled', email: '', scope });
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+
+    held = true;
+    const writing = dial.updateSettings({ width: 81 });
+    await queued.promise;
+    expect(preferences.patchSettings).not.toHaveBeenCalled();
+    scope = 'B';
+    release.resolve();
+
+    expect(await writing).toBe(true);
+    expect(preferences.patchSettings).toHaveBeenCalledExactlyOnceWith({ width: 81 }, 'A');
+  });
+  it('pins settings and folder actions before the first account lookup resolves', async () => {
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    const changed = vi.mocked(preferences.sync.watch).mock.calls[0]![0];
+    const lookup = Promise.withResolvers<Awaited<ReturnType<typeof preferences.sync.getStatus>>>();
+    vi.mocked(preferences.sync.getStatus).mockReturnValue(lookup.promise);
+    const edit = dial.updateSettings({ width: 81 });
+    const folder = dial.changeRoot('first');
+    const buffered = dial.captureSyncScope();
+    changed(syncState(null));
+    changed(syncState('B'));
+    lookup.resolve({ status: 'enabled', email: '', scope: 'B' });
+    await Promise.all([edit, folder, dial.updateSettings({ space: 14 }, buffered)]);
+    expect(preferences.patchSettings).toHaveBeenCalledWith({ width: 81 }, 'A');
+    expect(preferences.patchSettings).toHaveBeenCalledWith({ space: 14 }, 'A');
+    expect(source.selectRoot).toHaveBeenCalledWith('first', 'A');
+    await dial.updateSettings({ width: 84 });
+    await dial.changeRoot('next');
+    expect(preferences.patchSettings).toHaveBeenLastCalledWith({ width: 84 }, 'B');
+    expect(source.selectRoot).toHaveBeenLastCalledWith('next', 'B');
+  });
+  it('ignores a stale startup account read after a new Sync event', async () => {
+    const dial = useDial(dependencies, testTranslations);
+    const changed = vi.mocked(preferences.sync.watch).mock.calls[0]![0];
+    preferences.sync.getValue = async () => {
+      changed(syncState('B'));
+      return syncState('A');
+    };
+    preferences.sync.getStatus = async () => ({ status: 'enabled', email: '', scope: 'B' });
+    await state.mounted[0]!();
+    await expect(dial.captureSyncScope()).resolves.toBe('B');
+  });
+  it('refreshes Sync outside the lock so the first retry uses the new account', async () => {
+    dependencies.lock = withDataLock;
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    vi.mocked(source.selectRoot).mockRejectedValueOnce(
+      new LocalizedError(message('sync.errors.account_changed_before_save')),
+    );
+    preferences.sync.request = vi.fn(async () => {
+      await withDataLock(async () => {
+        preferences.sync.getValue = async () => syncState('B');
+        preferences.sync.getStatus = async () => ({ status: 'enabled', email: '', scope: 'B' });
+      });
+    });
+    expect(await dial.changeRoot('first')).toBe(false);
+    expect(preferences.sync.request).toHaveBeenCalledExactlyOnceWith('retry');
+    expect(await dial.changeRoot('next')).toBe(true);
+    expect(source.selectRoot).toHaveBeenLastCalledWith('next', 'B');
+  });
+  it('leaves edits unassigned when no account had been verified before the first lookup', async () => {
+    preferences.sync.getValue = async () => syncState(null);
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    await expect(dial.captureSyncScope()).resolves.toBeNull();
+    const changed = vi.mocked(preferences.sync.watch).mock.calls[0]![0];
+    changed(syncState('A'));
+    await expect(dial.captureSyncScope()).resolves.toBe('A');
+  });
+  it.each(['A', 'B'])(
+    'keeps edits local during a failed account switch even if Identity then returns %s',
+    async (scope) => {
+      const dial = useDial(dependencies, testTranslations);
+      await state.mounted[0]!();
+      const changed = vi.mocked(preferences.sync.watch).mock.calls[0]![0];
+      changed(syncState(null));
+      const lookup =
+        Promise.withResolvers<Awaited<ReturnType<typeof preferences.sync.getStatus>>>();
+      vi.mocked(preferences.sync.getStatus).mockReturnValue(lookup.promise);
+      const edit = dial.updateSettings({ width: 82 });
+      const folder = dial.changeRoot('first');
+      changed(syncState(scope));
+      lookup.resolve({ status: 'enabled', email: '', scope });
+      await Promise.all([edit, folder]);
+      expect(preferences.patchSettings).toHaveBeenCalledWith({ width: 82 }, null);
+      expect(source.selectRoot).toHaveBeenCalledWith('first', null);
+      await expect(dial.captureSyncScope()).resolves.toBe(scope);
+    },
+  );
+  it('only resumes the account verified before an Identity outage', async () => {
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    const changed = vi.mocked(preferences.sync.watch).mock.calls[0]![0];
+    changed({ ...syncState(null), resumeScope: 'A' });
+    await expect(dial.captureSyncScope()).resolves.toBe('A');
+    preferences.sync.getStatus = async () => ({ status: 'enabled', email: '', scope: 'B' });
+    await expect(dial.captureSyncScope()).resolves.toBeNull();
   });
   it('a failed background write preserves the current image and exposes a persistent error', async () => {
     const initial = { ...snapshot('Initial'), background: new Blob(['old image']) };
@@ -365,7 +493,7 @@ describe('browser event refresh lifecycle', () => {
     const pending = dial.changeSearchProvider('google');
     expect(dial.busy.value).toBe(false);
     expect(await pending).toBe(true);
-    expect(save).toHaveBeenCalledWith({ searchProvider: 'google' });
+    expect(save).toHaveBeenCalledWith({ searchProvider: 'google' }, 'A');
     expect(state.load).not.toHaveBeenCalled();
     expect(dial.snapshot.value.tabs).toBe(before.tabs);
     expect(dial.snapshot.value.background).toBe(before.background);
@@ -385,7 +513,7 @@ describe('browser event refresh lifecycle', () => {
     const save = vi.fn(async (patch: Partial<typeof defaults>) => ({ ...defaults, ...patch }));
     preferences.patchSettings = save;
     await dial.updateSettings({ bookmarkSearch: false });
-    expect(save).toHaveBeenCalledWith({ bookmarkSearch: false, searchProvider: 'yandex' });
+    expect(save).toHaveBeenCalledWith({ bookmarkSearch: false, searchProvider: 'yandex' }, 'A');
     expect(dial.snapshot.value.settings).toMatchObject({
       bookmarkSearch: false,
       searchProvider: 'yandex',
@@ -403,7 +531,7 @@ describe('browser event refresh lifecycle', () => {
       const save = vi.fn(async (patch: Partial<typeof defaults>) => ({ ...defaults, ...patch }));
       preferences.patchSettings = save;
       await dial.updateSettings({ movieSearch: false });
-      expect(save).toHaveBeenCalledWith({ movieSearch: false, searchProvider: 'yandex' });
+      expect(save).toHaveBeenCalledWith({ movieSearch: false, searchProvider: 'yandex' }, 'A');
     },
   );
   it('coalesces fast bookmark events and unsubscribes on teardown', async () => {
@@ -446,6 +574,39 @@ describe('browser event refresh lifecycle', () => {
     ).toBe(false);
     expect(dial.snapshot.value.tabs[0]?.title).toBe('Actual');
     expect(dial.notice.value).toBe('move failed');
+  });
+  it('captures the account for each folder selection before waiting for the lock', async () => {
+    dependencies.lock = withDataLock;
+    const dial = useDial(dependencies, testTranslations);
+    await state.mounted[0]!();
+    const firstStatus =
+      Promise.withResolvers<Awaited<ReturnType<typeof preferences.sync.getStatus>>>();
+    const getStatus = vi.mocked(preferences.sync.getStatus);
+    getStatus.mockReturnValueOnce(firstStatus.promise).mockResolvedValueOnce({
+      status: 'unknown',
+      email: '',
+      scope: null,
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const held = withDataLock(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    await entered.promise;
+
+    const first = dial.changeRoot('first');
+    const latest = dial.changeRoot('latest');
+    expect(getStatus).toHaveBeenCalledTimes(2);
+    expect(source.selectRoot).not.toHaveBeenCalled();
+    firstStatus.resolve({ status: 'enabled', email: '', scope: 'A' });
+    release.resolve();
+    await held;
+
+    expect(await Promise.all([first, latest])).toEqual([true, true]);
+    expect(source.selectRoot).toHaveBeenNthCalledWith(1, 'first', 'A');
+    expect(source.selectRoot).toHaveBeenNthCalledWith(2, 'latest', null);
+    expect(preferences.sync.request).toHaveBeenLastCalledWith('folder', 'latest');
   });
   it('does not publish a read after unmount', async () => {
     const dial = useDial(dependencies, testTranslations);

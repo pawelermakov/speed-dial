@@ -10,7 +10,7 @@ import type {
   PreparedExport,
   IBackupService,
 } from '../modules/backup';
-import type { ISettingsSyncService, Settings } from '../modules/settings';
+import type { Settings } from '../modules/settings';
 import type { DialState } from './screenTypes';
 import type { DataLock } from '../common/infrastructure/browser/interfaces';
 import type { IBookmarksSource } from '../modules/bookmarks';
@@ -18,7 +18,7 @@ import type { Ref } from 'vue';
 
 export function useBackupFlow({
   backup,
-  getSyncStatus,
+  captureSyncScope,
   source,
   lock: withDataLock,
   run,
@@ -28,12 +28,11 @@ export function useBackupFlow({
   settingsOpen,
   restoreDialogFocus,
   forgetDialogFocus,
-}: Pick<DialState, 'run' | 'notice' | 'flushSettings'> & {
+}: Pick<DialState, 'run' | 'notice' | 'flushSettings' | 'captureSyncScope'> & {
   backup: {
     service(): Promise<IBackupService>;
     view(): Promise<typeof import('../modules/backup/newtab')>;
   };
-  getSyncStatus: ISettingsSyncService['getStatus'];
   source: Pick<IBookmarksSource, 'choices'>;
   lock: DataLock;
   disabled: Readonly<Ref<boolean>>;
@@ -69,8 +68,7 @@ export function useBackupFlow({
     expected: Settings,
     selection: BackupSelection,
   ): Promise<ImportReport> {
-    const syncScope =
-      selection.settings && data.settings ? (await getSyncStatus()).scope : undefined;
+    const syncScope = selection.settings && data.settings ? await captureSyncScope() : undefined;
     let report: ImportReport | undefined;
     if (
       !(await run(async () => {
@@ -83,7 +81,7 @@ export function useBackupFlow({
     return report!;
   }
   async function resetData() {
-    const { scope } = await getSyncStatus();
+    const scope = await captureSyncScope();
     if (!(await run(async () => (await backup.service()).reset(scope), true)))
       throw new LocalizedError(notice.value || message('backup.reset.errors.finish_failed'));
   }

@@ -9,7 +9,7 @@ export interface SettingsStateOptions {
   current(): Settings;
   canSave(): boolean;
   validate(input: unknown): Settings;
-  save(patch: Partial<Settings>): Promise<Settings>;
+  save(patch: Partial<Settings>, capturedScope?: Promise<string | null>): Promise<Settings>;
   read(): Promise<Settings>;
   watch?: (callback: (value: SettingsEnvelope | null) => void) => () => void;
   setLanguage(language: Settings['language']): void;
@@ -97,7 +97,10 @@ export function useSettingsState(options: SettingsStateOptions) {
     while (saves.size) await Promise.allSettled([...saves]);
     await options.flushSync();
   }
-  const updateSettings = (patch: Partial<Settings>): Promise<boolean> => {
+  const updateSettings = (
+    patch: Partial<Settings>,
+    capturedScope?: Promise<string | null>,
+  ): Promise<boolean> => {
     if (patch.movieSearch === false && isMovieProvider(options.current().searchProvider))
       patch = { ...patch, searchProvider: 'yandex' };
     if (patch.bookmarkSearch === false && options.current().searchProvider === 'bookmarks')
@@ -119,7 +122,7 @@ export function useSettingsState(options: SettingsStateOptions) {
     return track(
       (async () => {
         try {
-          const next = await options.save(patch);
+          const next = await options.save(patch, capturedScope);
           confirmed = next;
           return true;
         } catch (error) {

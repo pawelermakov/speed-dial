@@ -14,6 +14,11 @@ describe('sync wire validation', () => {
     {
       type: 'settings-sync',
       action: 'confirm',
+      value: { transfer: true, scope: 'firefox-profile', localChanges: 'false' },
+    },
+    {
+      type: 'settings-sync',
+      action: 'confirm',
       value: { transfer: true, scope: 'someone@example.invalid' },
     },
   ])('rejects malformed input %j', (value) => {
@@ -39,6 +44,8 @@ describe('sync wire validation', () => {
         value: { scope, transfer: false },
       };
       expect(parseSettingsSyncMessage(decision)).toEqual(decision);
+      const withChanges = { ...decision, value: { ...decision.value, localChanges: true } };
+      expect(parseSettingsSyncMessage(withChanges)).toEqual(withChanges);
     }
     expect(
       parseSettingsSyncMessage({ type: 'settings-sync', action: 'folder', value: 'root' }),

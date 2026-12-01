@@ -144,7 +144,22 @@ await runSharedScenario(
     await fill(width, '');
     await ui.attribute(width, 'aria-invalid', 'true');
     assert.equal(await stored(driver, 'width'), 80);
+    await ui.node(width, (input) => {
+      input.focus();
+      for (const value of ['75', '750']) {
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      input.blur();
+    });
+    await click(await ui.byText('.settings button', 'Управление данными'));
+    await ui.containsText('.settings-form > [role=alert]', 'Исправьте значения');
+    await ui.value(width, '750');
+    await ui.attribute(width, 'aria-invalid', 'true');
+    assert.equal(await stored(driver, 'width'), 80);
     await fill(width, '85');
+    await ui.attribute(width, 'aria-invalid', 'false');
+    await ui.count('.settings-form > [role=alert]', 0);
     await close(driver);
     assert.equal(await stored(driver, 'width'), 85);
     await checkErrors();

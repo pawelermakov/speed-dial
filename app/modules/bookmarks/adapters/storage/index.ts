@@ -1,4 +1,6 @@
 import type { BrowserStorage } from '../../../../common/infrastructure/browser/storage';
+import { LocalizedError } from '../../../../common/i18n/errors';
+import { message } from '../../../../common/i18n/messages';
 import {
   pendingRootKey,
   type PendingRootSelection,
@@ -16,12 +18,15 @@ export class RootStorage implements RootPort {
     this.item = storage.defineItem<string>('local:rootFolderId');
   }
   getValue = () => this.item.getValue();
-  setValue = async (id: string, explicit = false) => {
+  setValue = async (id: string, explicit = false, capturedScope?: string | null) => {
     if (!explicit) return this.item.setValue(id);
+    const scope = capturedScope === null ? null : await this.selection.scope();
+    if (capturedScope !== undefined && capturedScope !== scope)
+      throw new LocalizedError(message('sync.errors.account_changed_before_save'));
     const pending: PendingRootSelection = {
       id,
       token: crypto.randomUUID(),
-      scope: await this.selection.scope(),
+      scope,
     };
     await this.selection.set({ rootFolderId: id, [pendingRootKey]: pending });
   };

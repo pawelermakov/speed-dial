@@ -25,6 +25,7 @@ const {
 const {
   snapshot,
   settingErrors,
+  captureSyncScope,
   updateSettings,
   changeRoot,
   changeBackground,
@@ -77,6 +78,7 @@ const { motionEnabled } = presentation;
       "
       :busy="disabled"
       :has-background="!!snapshot.background"
+      :capture-sync-scope="captureSyncScope"
       :update-settings="updateSettings"
       :change-root="changeRoot"
       :change-background="changeBackground"

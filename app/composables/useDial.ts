@@ -3,7 +3,7 @@ import { message } from '../common/i18n/messages';
 import { LocalizedError, errorMessage } from '../common/i18n/errors';
 import { type MessageText } from '../common/i18n/contracts';
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue';
-import { defaults } from '../modules/settings';
+import { defaults, type SyncState } from '../modules/settings';
 import { type Snapshot } from '../entities/models';
 import { validateSettings } from '../modules/settings/schema';
 import type { DialDependencies } from '../services/application';
@@ -39,11 +39,53 @@ export function useDial(
     refreshWarning = ref<MessageText>('');
   const revision = ref(0);
   const workflowErrors = ref<Record<string, MessageText>>({});
+  let syncState: SyncState | null = null;
+  let syncRevision = 0;
+  function observeSyncState(state: SyncState | null) {
+    syncRevision++;
+    syncState = state;
+  }
+  const unwatchSync = settings.sync.watch(observeSyncState);
+  async function readSyncState() {
+    const beforeRead = syncRevision;
+    const state = await settings.sync.getValue().catch(() => null);
+    if (beforeRead === syncRevision) observeSyncState(state);
+  }
+  async function captureSyncScope() {
+    // A delayed Identity response must never select the recipient of an edit.
+    // The writer rechecks this original account under the data lock.
+    const expected = syncState?.scope;
+    const resume = syncState?.resumeScope;
+    const status = await settings.sync.getStatus().catch(() => null);
+    if (!status?.scope) return null;
+    return expected ?? (status.scope === resume ? resume : null);
+  }
+  async function writeWithSync<T>(write: () => Promise<T>) {
+    try {
+      return await withDataLock(write);
+    } catch (error) {
+      const failure = errorMessage(error);
+      if (
+        typeof failure !== 'string' &&
+        'key' in failure &&
+        (failure.key === 'sync.errors.account_changed_before_save' ||
+          failure.key === 'backup.import.errors.sync_account_changed' ||
+          failure.key === 'backup.reset.errors.sync_account_changed')
+      ) {
+        // The background needs the same lock to load the new account.
+        // Refresh it after releasing the lock, before offering a retry.
+        await settings.sync.request('retry');
+        await readSyncState();
+      }
+      throw error;
+    }
+  }
   const settingsState = useSettingsState({
     current: () => snapshot.value.settings,
     canSave: () => !busy.value && !loading.value,
     validate: validateSettings,
-    save: (patch) => withDataLock(() => settings.patchSettings(patch)),
+    save: (patch, capturedScope = captureSyncScope()) =>
+      writeWithSync(async () => settings.patchSettings(patch, await capturedScope)),
     read: () => withDataLock(async () => validateSettings((await settings.getValue())?.value)),
     watch: settings.watch?.bind(settings),
     setLanguage,
@@ -154,7 +196,7 @@ export function useDial(
     try {
       try {
         await flushSettings();
-        await withDataLock(operation);
+        await writeWithSync(operation);
       } catch (error) {
         notice.value = errorText(error);
         if (changesBackground) backgroundState.invalidate();
@@ -179,7 +221,8 @@ export function useDial(
     return track(
       (async () => {
         try {
-          await withDataLock(() => source.selectRoot(id));
+          const scope = captureSyncScope();
+          await writeWithSync(async () => source.selectRoot(id, await scope));
           if (version === rootVersion) {
             void settings.sync.request('folder', id);
             delete workflowErrors.value.root;
@@ -235,6 +278,8 @@ export function useDial(
       if (!events.available) throw new LocalizedError(message('bookmarks.errors.api_unavailable'));
       await settings.sync.request('initialize');
       if (disposed) return;
+      await readSyncState();
+      if (disposed) return;
       const applied = await readSnapshot((includeBackground) =>
         snapshots.initialize(includeBackground),
       );
@@ -251,6 +296,7 @@ export function useDial(
   });
   onUnmounted(() => {
     disposed = true;
+    unwatchSync();
     unwatchRoot();
     generation++;
     clearTimeout(timer);
@@ -271,6 +317,7 @@ export function useDial(
     announce,
     revision,
     changeSearchProvider,
+    captureSyncScope,
     updateSettings,
     changeRoot,
     changeBackground,

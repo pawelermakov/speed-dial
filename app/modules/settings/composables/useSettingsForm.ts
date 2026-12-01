@@ -15,7 +15,11 @@ export interface SettingsFormProps {
   rootId: string | null;
   operationError: MessageText;
   hasBackground: boolean;
-  updateSettings: (patch: Partial<Settings>) => Promise<boolean>;
+  captureSyncScope(): Promise<string | null>;
+  updateSettings: (
+    patch: Partial<Settings>,
+    capturedScope?: Promise<string | null>,
+  ) => Promise<boolean>;
   changeRoot: (id: string) => Promise<boolean>;
   changeBackground: (blob: Blob | null) => Promise<boolean>;
 }
@@ -76,12 +80,16 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
     space: String(props.settings.space),
   });
   const inputErrors = reactive<Partial<Record<BufferedKey, MessageText>>>({});
-  const pending = new Map<BufferedKey, string | number>(),
+  const pending = new Map<BufferedKey, { value: number; scope: Promise<string | null> }>(),
     timers = new Map<BufferedKey, ReturnType<typeof setTimeout>>();
   const focused = ref<BufferedKey>();
   const writes = new Set<Promise<unknown>>();
-  const error = ref<MessageText>(''),
+  const fileError = ref<MessageText>(''),
+    manageBlocked = ref(false),
     reading = ref(false);
+  const error = computed(() =>
+    manageBlocked.value ? message('settings.errors.correct_before_managing_data') : fileError.value,
+  );
   let disposed = false,
     folderGeneration = 0,
     folderRequest = 0,
@@ -97,19 +105,24 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
     () => props.settings,
     (settings) => {
       for (const key of Object.keys(values) as BufferedKey[])
-        if (focused.value !== key && !pending.has(key)) values[key] = String(settings[key]);
+        if (focused.value !== key && !pending.has(key) && !inputErrors[key])
+          values[key] = String(settings[key]);
     },
   );
   function input(key: BufferedKey, event: Event) {
     const element = event.target as HTMLInputElement;
     values[key] = element.value;
+    // An invalid draft also supersedes the last buffered number.
+    clearTimeout(timers.get(key));
+    timers.delete(key);
+    pending.delete(key);
     try {
       if (!element.value.trim() || !element.validity.valid)
         throw new LocalizedError(message('validation.value.invalid'));
       const next = validateSettings({ ...props.settings, [key]: element.value });
-      pending.set(key, next[key]);
+      pending.set(key, { value: next[key], scope: props.captureSyncScope() });
       delete inputErrors[key];
-      clearTimeout(timers.get(key));
+      if (!Object.keys(inputErrors).length) manageBlocked.value = false;
       timers.set(
         key,
         setTimeout(() => {
@@ -124,16 +137,17 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
   async function flushField(key: BufferedKey, force = false) {
     clearTimeout(timers.get(key));
     timers.delete(key);
-    if (!pending.has(key)) {
+    const edit = pending.get(key);
+    if (!edit) {
       if (force) {
         await sync.request('flush');
         if (!inputErrors[key] && focused.value !== key) values[key] = String(props.settings[key]);
       }
       return;
     }
-    const value = pending.get(key)!;
+    const { value, scope } = edit;
     pending.delete(key);
-    const saved = await track(props.updateSettings({ [key]: value }));
+    const saved = await track(props.updateSettings({ [key]: value }, scope));
     if (!saved && values[key] === String(value) && !pending.has(key)) {
       await nextTick();
       values[key] = String(props.settings[key]);
@@ -153,7 +167,7 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
   async function action() {
     await flush();
     if (Object.keys(inputErrors).length) {
-      error.value = message('settings.errors.correct_before_managing_data');
+      manageBlocked.value = true;
       return;
     }
     emit('manage');
@@ -227,15 +241,16 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
     if (!selected) return;
     const current = ++fileGeneration;
     reading.value = true;
-    error.value = '';
+    manageBlocked.value = false;
+    fileError.value = '';
     backgroundTask = (async () => {
       try {
         const blob = await readImage(selected);
         if (current === fileGeneration) await track(props.changeBackground(blob));
       } catch (cause) {
         if (current === fileGeneration) {
-          error.value = message('background.errors.details', { error: errorMessage(cause) });
-          emit('error', error.value);
+          fileError.value = message('background.errors.details', { error: errorMessage(cause) });
+          emit('error', fileError.value);
         }
       } finally {
         if (current === fileGeneration) {
