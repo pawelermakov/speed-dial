@@ -91,14 +91,24 @@ const { items, error, loaded } = useProviderSuggestions(query, provider);
 const inputLabel = computed(() => $t(`search.${provider.value}.label`));
 const inputPlaceholder = computed(() => $t(`search.${provider.value}.placeholder`));
 let saveGeneration = 0;
+function applySavedProvider() {
+  const { provider: value, bookmarkSearch, movieSearch } = props;
+  const next =
+    (value === 'bookmarks' && !bookmarkSearch) || (!movieSearch && isMovieProvider(value))
+      ? 'yandex'
+      : value;
+  // An explicit choice has already changed provider in chooseProvider. A change
+  // from another tab, Sync or a rollback must not reuse a local bookmark query.
+  if (local.value && next !== 'bookmarks') {
+    query.value = '';
+    // Vue skips DOM updates during IME composition and emits input on compositionend.
+    if (searchInput.value) searchInput.value.value = '';
+  }
+  provider.value = next;
+}
 watch(
   [() => props.provider, () => props.bookmarkSearch, () => props.movieSearch],
-  ([value, bookmarks, movies]) => {
-    provider.value =
-      (value === 'bookmarks' && !bookmarks) || (!movies && isMovieProvider(value))
-        ? 'yandex'
-        : value;
-  },
+  applySavedProvider,
 );
 watch(
   () => props.disabled,
@@ -131,10 +141,7 @@ async function chooseProvider(next: SearchProviderId) {
   provider.value = next;
   const current = ++saveGeneration;
   const saved = await props.saveProvider(next);
-  if (current === saveGeneration && !saved) {
-    if (next === 'bookmarks' && props.provider !== 'bookmarks') query.value = '';
-    provider.value = props.provider;
-  }
+  if (current === saveGeneration && !saved) applySavedProvider();
 }
 async function focus() {
   await nextTick();

@@ -1,5 +1,6 @@
 import { useUiI18n } from '../../../common/i18n';
 import { message } from '../../../common/i18n/messages';
+import { LocalizedError } from '../../../common/i18n/errors';
 import { type MessageText } from '../../../common/i18n/contracts';
 import { ref, shallowRef, watch, onUnmounted, type Ref } from 'vue';
 import type { SearchProviderId, SearchSuggestion } from '../entities/models';
@@ -37,9 +38,17 @@ export function useProviderSuggestions(
         try {
           const next = await providerSuggestions(source, text, controller.signal);
           if (current === generation) items.value = next;
-        } catch {
-          if (current === generation && !controller.signal.aborted)
-            error.value = message('search.suggestions.unavailable');
+        } catch (cause) {
+          if (current === generation && !controller.signal.aborted) {
+            const reason = cause instanceof LocalizedError ? cause.localized : undefined;
+            error.value =
+              reason &&
+              typeof reason !== 'string' &&
+              'key' in reason &&
+              reason.key === 'search.errors.query_too_long'
+                ? reason
+                : message('search.suggestions.unavailable');
+          }
         } finally {
           if (current === generation) loaded.value = true;
         }

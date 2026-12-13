@@ -1,8 +1,9 @@
 import { runSharedScenario } from '../helpers/extension-driver.mjs';
 import { openData, captureBackup } from '../helpers/data-management-helpers.mjs';
+import { uiAssertions } from '../helpers/ui-assertions.mjs';
 import assert from 'node:assert/strict';
 
-async function check(name, { exec, until, key, resize, reload }) {
+async function check(name, { exec, until, key, resize, reload, newPeer }) {
   await until(
     'return !!document.querySelector(".folder-root")&&!document.querySelector(".settings-trigger").disabled;',
   );
@@ -54,6 +55,15 @@ async function check(name, { exec, until, key, resize, reload }) {
     0,
     'a failed mode save must not send the local query to the previous web provider',
   );
+  await type('x'.repeat(257));
+  await until(
+    'return document.querySelector(".search [role=status]")?.textContent.trim()==="Слишком длинный запрос для подсказок.";',
+  );
+  assert.equal(await exec('return calls.length;'), 0);
+  await type('x'.repeat(256));
+  await until('return calls.length===1;');
+  assert.ok((await exec('return calls.shift();')).includes('x'.repeat(256)));
+  await type('');
   await choose('google');
   await type('needle');
   await until('return calls.length===1;');
@@ -107,6 +117,50 @@ async function check(name, { exec, until, key, resize, reload }) {
   await until(
     'return document.activeElement===document.querySelector(".search input")&&document.querySelector(".search select").value==="bookmarks";',
   );
+  const peer = await newPeer();
+  try {
+    const other = uiAssertions(peer);
+    await other.disabled('.search select', false);
+    await other.value('.search select', 'bookmarks');
+    await type('private peer query');
+    await exec('document.querySelector(".search input").blur();');
+    await other.select('.search select', 'google');
+    await until('return document.querySelector(".search select").value==="google";');
+    await exec('await new Promise(r=>setTimeout(r,350));');
+    assert.equal(await exec('return calls.length;'), 1, 'peer change sent a local query');
+    assert.equal(await exec('return document.querySelector(".search input").value;'), '');
+  } finally {
+    await peer.close();
+  }
+  await choose('bookmarks');
+  await until(
+    `const local=await api.storage.local.get(['settings','settingsSyncOutbox.v1']);
+    return local.settings.value.searchProvider==='bookmarks' &&
+      !local['settingsSyncOutbox.v1']?.patch.searchProvider &&
+      (await api.storage.sync.get('settings.v1.searchProvider'))['settings.v1.searchProvider']==='bookmarks';`,
+  );
+  await type('private sync query');
+  await exec(`const input=document.querySelector(".search input");
+    input.focus();
+    input.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));`);
+  await exec('await api.storage.sync.set({"settings.v1.searchProvider":"yandex"});');
+  await until('return document.querySelector(".search select").value==="yandex";');
+  await exec(
+    'document.querySelector(".search input").dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));',
+  );
+  await exec('await new Promise(r=>setTimeout(r,350));');
+  assert.equal(await exec('return calls.length;'), 1, 'Sync change sent a local query');
+  assert.equal(await exec('return document.querySelector(".search input").value;'), '');
+  await choose('bookmarks');
+  await type('explicit-choice');
+  await choose('google');
+  await until('return calls.length===2;');
+  assert.equal(
+    await exec('return document.querySelector(".search input").value;'),
+    'explicit-choice',
+  );
+  assert.equal(new URL(await exec('return calls[1];')).searchParams.get('q'), 'explicit-choice');
+  await choose('bookmarks');
   await type('needle');
   await until('return document.querySelectorAll(".bookmark").length===2;');
   await exec('document.querySelector(".folder-tab").click();');
