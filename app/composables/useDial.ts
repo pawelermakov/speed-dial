@@ -152,10 +152,14 @@ export function useDial(
       const key = tab.id + tab.url;
       if (attempted.has(key)) continue;
       attempted.add(key);
-      void faviconBlob(tab.url)
-        .then(async (blob) => {
-          if (!blob || disposed) return;
-          await actions.cache(tab.id, tab.url, 'favicon', blob);
+      void actions
+        .cache(tab.id, tab.url, 'favicon', async () => {
+          if (disposed) return null;
+          const blob = await faviconBlob(tab.url);
+          return disposed ? null : blob;
+        })
+        .then((saved) => {
+          if (!saved || disposed) return;
           schedule(false);
           updates.publish({ type: 'updated', assets: true });
         })

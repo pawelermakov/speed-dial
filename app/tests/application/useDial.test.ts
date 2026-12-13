@@ -77,7 +77,7 @@ beforeEach(() => {
     selectRoot: vi.fn(async () => {}),
     adoptRoot: vi.fn(async () => {}),
   };
-  actions = { cache: vi.fn(async () => {}) };
+  actions = { cache: vi.fn(async () => false) };
   snapshots = { load: state.load, initialize: state.initialize };
   preferences = {
     watch: vi.fn(() => () => {}),

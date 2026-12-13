@@ -42,6 +42,7 @@ export interface IBookmarkCaptureService {
   dispose(): void;
 }
 
+export type AssetSource = Blob | (() => Promise<Blob | null>);
 export interface AssetsPort {
   getStored(bookmarkId: string, url: string): Promise<BookmarkAssets | undefined>;
   get(bookmarkId: string, url: string): Promise<BookmarkAssets | undefined>;
@@ -50,8 +51,10 @@ export interface AssetsPort {
     bookmarkId: string,
     url: string,
     resource: 'thumbnail' | 'favicon',
-    blob: Blob,
-  ): Promise<void>;
+    source: AssetSource,
+    commit?: (write: () => Promise<boolean>) => Promise<boolean>,
+    onlyIfMissing?: boolean,
+  ): Promise<boolean>;
   remove(bookmarkId: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -123,16 +126,24 @@ export interface IBookmarkActions {
     id: string,
     url: string,
     resource: 'thumbnail' | 'favicon',
+    source: AssetSource,
+    expected?: { title: string; parentId?: string },
+  ): Promise<boolean>;
+  restoreAsset(
+    id: string,
+    url: string,
+    resource: 'thumbnail' | 'favicon',
     blob: Blob,
     expected?: { title: string; parentId?: string },
   ): Promise<void>;
-  remove(id: string): Promise<void>;
+  remove(expected: BookmarkNode): Promise<void>;
   reorder(ids: string[], expected?: string[], parentId?: string | null): Promise<void>;
   reorderFolders(ids: string[], expected?: string[]): Promise<void>;
   createFolder(title: string): Promise<void>;
   childFolder(id: string): Promise<BookmarkNode>;
-  renameFolder(id: string, title: string): Promise<void>;
-  removeFolder(id: string): Promise<void>;
+  renameFolder(expected: BookmarkNode, title: string): Promise<void>;
+  folderForRemoval(id: string): Promise<BookmarkNode>;
+  removeFolder(expected: BookmarkNode): Promise<void>;
   moveFolder(id: string, beforeId: string): Promise<void>;
 }
 export interface EditBookmarkInput {

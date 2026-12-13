@@ -7,7 +7,7 @@ export interface BackupDependencies {
   bookmarks: {
     source: BackupPorts['source'];
     data: BackupPorts['data'];
-    actions: { cache: BackupPorts['cache'] };
+    actions: { restoreAsset: BackupPorts['cache'] };
   };
   settings: BackupPorts['settings'];
   appearance: BackupPorts['appearance'];
@@ -16,7 +16,7 @@ export interface BackupDependencies {
 export function New({ bookmarks, settings, appearance }: BackupDependencies) {
   return new BackupService({
     source: bookmarks.source,
-    cache: bookmarks.actions.cache.bind(bookmarks.actions),
+    cache: bookmarks.actions.restoreAsset.bind(bookmarks.actions),
     data: bookmarks.data,
     settings,
     appearance,

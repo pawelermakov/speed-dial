@@ -97,6 +97,7 @@ export function useNewtabScreen() {
   });
   const contextActions = useContextActions({
     openTab: services.openTab,
+    source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,
     snapshot: dial.snapshot,
     revision: dial.revision,

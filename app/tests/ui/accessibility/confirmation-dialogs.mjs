@@ -13,7 +13,7 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   await until(
     'return document.querySelector(".folder-root")?.textContent.trim()==="Confirmation test"&&document.querySelectorAll(".bookmark").length===1;',
   );
-  const menuDelete = async (selector, label) => {
+  const menuAction = async (selector, label) => {
     await exec(
       'const e=document.querySelector(arguments[0]);e.focus();e.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:100,clientY:150}));',
       selector,
@@ -25,6 +25,9 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
       '[...document.querySelectorAll("[role=menuitem]")].find(e=>e.textContent.trim()===arguments[0]).click();',
       label,
     );
+  };
+  const menuDelete = async (selector, label) => {
+    await menuAction(selector, label);
     await until(
       'return !!document.querySelector(".confirmation-dialog")&&document.activeElement.textContent.trim()==="Отмена"&&!document.querySelector(".modal-panel-enter-active");',
     );
@@ -87,6 +90,19 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   await menuDelete('.bookmark', 'Удалить закладку');
   await exec('document.querySelector(".confirmation-dialog").click();');
   await close();
+  await menuDelete('.bookmark', 'Удалить закладку');
+  await exec(
+    'await api.bookmarks.update(target,{title:"Changed externally",url:"https://changed.example/"});',
+  );
+  await confirm();
+  await until('return !!document.querySelector(".confirmation-dialog [role=alert]");');
+  assert.equal(
+    await exec('return (await api.bookmarks.get(target))[0].url;'),
+    'https://changed.example/',
+  );
+  await key('Escape');
+  await close();
+  await until('return document.querySelector(".bookmark")?.href==="https://changed.example/";');
   await exec(
     'window.originalRemove=api.bookmarks.remove;api.bookmarks.remove=async()=>{throw Error("Controlled delete failure");};',
   );
@@ -115,6 +131,26 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   await close();
   await until('return !document.querySelector(".bookmark");');
   await exec('api.bookmarks.remove=originalRemove;');
+  await menuAction('.folder-tab', 'Изменить папку');
+  await until('return document.activeElement?.id==="folder-name";');
+  await exec('await api.bookmarks.update(folder,{title:"Changed outside the dialog"});');
+  await key('Enter');
+  await until('return !!document.querySelector("#folder-save-error");');
+  assert.equal(
+    await exec('return (await api.bookmarks.get(folder))[0].title;'),
+    'Changed outside the dialog',
+  );
+  await key('Escape');
+  await until('return !document.querySelector("#folder-name");');
+  await menuDelete('.folder-tab', 'Удалить папку');
+  await exec(
+    'const {parentId}=(await api.bookmarks.get(descendant))[0];window.newChild=(await api.bookmarks.create({parentId,title:"New child",url:"https://later.example/"})).id;',
+  );
+  await confirm();
+  await until('return !!document.querySelector(".confirmation-dialog [role=alert]");');
+  assert.equal(await exec('return (await api.bookmarks.get(newChild))[0].title;'), 'New child');
+  await key('Escape');
+  await close();
   await menuDelete('.folder-tab', 'Удалить папку');
   assert.equal(
     await exec(
@@ -133,7 +169,7 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   console.log(
     'PASS ' +
       name +
-      ': native-style confirmations, Cancel default/Enter/Escape/close/backdrop, focus/Tab, 360/1280/1920, inline failure, busy/double-click, descendant deletion; data operations are covered by data-management',
+      ': native-style confirmations, Cancel default/Enter/Escape/close/backdrop, focus/Tab, 360/1280/1920, inline failure, busy/double-click, stale rename/deletion and descendant deletion',
   );
 }
 

@@ -3,6 +3,7 @@ import { abortable } from '../../../common/helpers/abortable';
 import type {
   BookmarkCaptureDependencies,
   CaptureCompletion,
+  CaptureResult,
   IBookmarkCaptureService,
 } from './interfaces';
 
@@ -17,29 +18,57 @@ export class BookmarkCaptureService implements IBookmarkCaptureService {
       const expected = await this.ports.source.bookmark(id);
       signal.throwIfAborted();
       if (expected.url !== url) throw this.ports.error(message('bookmarks.errors.url_changed'));
-      const results = await Promise.allSettled([
-        this.ports.client.requestThumbnail(url).then(async (result) => {
-          if (signal.aborted) return;
-          await this.ports.actions.cache(id, url, 'thumbnail', result.thumbnail, expected);
-          if (signal.aborted) return;
-          const icon = await this.ports.faviconBlob(url, result.favicon);
-          if (signal.aborted) return;
-          if (icon) await this.ports.actions.cache(id, url, 'favicon', icon, expected);
-          if (!signal.aborted)
-            await this.ports.actions
-              .applyCapturedTitle(id, url, result.title, ticket)
-              .catch(() => {});
-        }),
-        this.ports.faviconBlob(url).then(async (blob) => {
-          if (blob && !signal.aborted)
-            await this.ports.actions.cache(id, url, 'favicon', blob, expected);
-        }),
+      let request: Promise<CaptureResult> | undefined;
+      const capture = () => {
+        signal.throwIfAborted();
+        return (request ??= this.ports.client.requestThumbnail(url));
+      };
+      // Both resources reserve their own version before loading. A fallback
+      // favicon cannot race a successful icon from the captured page.
+      const [thumbnail, favicon] = await Promise.allSettled([
+        this.ports.actions.cache(
+          id,
+          url,
+          'thumbnail',
+          async () => {
+            const result = await capture();
+            return signal.aborted ? null : result.thumbnail;
+          },
+          expected,
+        ),
+        this.ports.actions.cache(
+          id,
+          url,
+          'favicon',
+          async () => {
+            const result = await capture().catch(() => undefined);
+            signal.throwIfAborted();
+            const icon = result?.favicon
+              ? await this.ports.faviconBlob(url, result.favicon).catch(() => null)
+              : null;
+            signal.throwIfAborted();
+            const blob = icon ?? (await this.ports.faviconBlob(url));
+            return signal.aborted ? null : blob;
+          },
+          expected,
+        ),
       ]);
       signal.throwIfAborted();
-      await completion.refresh();
+      if (thumbnail.status === 'fulfilled' && thumbnail.value && request)
+        await this.ports.actions
+          .applyCapturedTitle(id, url, (await request).title, ticket)
+          .catch(() => {});
       signal.throwIfAborted();
-      completion.announce();
-      if (results[0]?.status === 'rejected') throw results[0].reason;
+      if (
+        (thumbnail.status === 'fulfilled' && thumbnail.value) ||
+        (favicon.status === 'fulfilled' && favicon.value)
+      ) {
+        await completion.refresh();
+        signal.throwIfAborted();
+        completion.announce();
+      }
+      if (thumbnail.status === 'rejected') throw thumbnail.reason;
+      if (!thumbnail.value) throw this.ports.error(message('capture.errors.canceled_or_timed_out'));
     });
 
   dispose = () => {

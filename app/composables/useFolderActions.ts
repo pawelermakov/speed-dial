@@ -5,7 +5,7 @@ import { ref, shallowRef, watch } from 'vue';
 import type { DialState } from './screenTypes';
 import type { Ref } from 'vue';
 import type { ContextState } from './screenTypes';
-import type { IBookmarksSource, IBookmarkActions } from '../modules/bookmarks';
+import type { BookmarkNode, IBookmarksSource, IBookmarkActions } from '../modules/bookmarks';
 import type { useConfirmation } from './useConfirmation';
 export function useFolderActions({
   source,
@@ -21,10 +21,15 @@ export function useFolderActions({
   closeSearch,
   askConfirmation,
 }: Pick<DialState, 'snapshot' | 'notice' | 'run' | 'refresh' | 'revision'> & {
-  source: Pick<IBookmarksSource, 'selectFolder' | 'folder'>;
+  source: Pick<IBookmarksSource, 'selectFolder'>;
   bookmarkActions: Pick<
     IBookmarkActions,
-    'renameFolder' | 'createFolder' | 'removeFolder' | 'reorderFolders'
+    | 'childFolder'
+    | 'renameFolder'
+    | 'createFolder'
+    | 'folderForRemoval'
+    | 'removeFolder'
+    | 'reorderFolders'
   >;
   disabled: Readonly<Ref<boolean>>;
   context: Ref<ContextState | undefined>;
@@ -34,7 +39,7 @@ export function useFolderActions({
 }) {
   const folderDialogError = ref<MessageText>('');
   const creatingFolder = ref(false);
-  const editingFolder = shallowRef<{ id: string; title: string }>();
+  const editingFolder = shallowRef<BookmarkNode>();
 
   watch(
     () => snapshot.value.rootId,
@@ -71,7 +76,7 @@ export function useFolderActions({
     if (
       await run(() =>
         selected
-          ? bookmarkActions.renameFolder(selected.id, title)
+          ? bookmarkActions.renameFolder(selected, title)
           : bookmarkActions.createFolder(title),
       )
     )
@@ -89,17 +94,17 @@ export function useFolderActions({
     if (!id || id === snapshot.value.rootId) return;
     if (name === 'rename') {
       if (disabled.value) return;
-      const folder = await source.folder(id);
+      const folder = await bookmarkActions.childFolder(id);
       creatingFolder.value = false;
       folderDialogError.value = '';
-      editingFolder.value = { id, title: folder.title };
+      editingFolder.value = folder;
     }
     if (name === 'delete') {
-      const folder = await source.folder(id);
+      const folder = await bookmarkActions.folderForRemoval(id);
       askConfirmation(
         message('folders.delete.title'),
         message('folders.delete.description', { folder_name: folder.title }),
-        () => run(() => bookmarkActions.removeFolder(id)),
+        () => run(() => bookmarkActions.removeFolder(folder)),
       );
     }
   }

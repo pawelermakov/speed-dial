@@ -7,4 +7,9 @@ export interface TileAssetRecord {
   faviconColor?: string | null;
   thumbnailUpdatedAt?: number;
   faviconUpdatedAt?: number;
+  thumbnailRequest?: string;
+  faviconRequest?: string;
 }
+
+export type SharedAssetRecord =
+  { key: string; blob: Blob } | { key: 'tileCacheReset'; token: string; blob?: never };

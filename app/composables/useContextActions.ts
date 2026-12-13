@@ -2,7 +2,7 @@ import { message } from '../common/i18n/messages';
 import { LocalizedError, errorMessage } from '../common/i18n/errors';
 import { computed } from 'vue';
 import { insertedOrder } from '../modules/bookmarks';
-import type { Bookmark, Folder, IBookmarkActions } from '../modules/bookmarks';
+import type { Bookmark, Folder, IBookmarkActions, IBookmarksSource } from '../modules/bookmarks';
 import type { DialState } from './screenTypes';
 import type { Ref } from 'vue';
 import type { ContextState, FocusTarget } from './screenTypes';
@@ -11,6 +11,7 @@ import type { useBookmarkActions } from './useBookmarkActions';
 import type { useConfirmation } from './useConfirmation';
 export function useContextActions({
   openTab,
+  source,
   bookmarkActions,
   snapshot,
   revision,
@@ -32,6 +33,7 @@ export function useContextActions({
   updateImages,
 }: Pick<DialState, 'snapshot' | 'revision' | 'run' | 'notice'> & {
   openTab(url: string): Promise<void>;
+  source: Pick<IBookmarksSource, 'bookmark'>;
   bookmarkActions: Pick<IBookmarkActions, 'reorder' | 'reorderFolders' | 'remove'>;
   context: Ref<ContextState | undefined>;
   contextTarget: Ref<FocusTarget | undefined>;
@@ -111,12 +113,20 @@ export function useContextActions({
       if (!selected) return;
       if (name === 'open') await openTab(selected.url);
       if (name === 'edit') await openBookmark(selected);
-      if (name === 'delete')
+      if (name === 'delete') {
+        const expected = await source.bookmark(selected.id);
+        if (
+          expected.url !== selected.url ||
+          expected.parentId !== selected.parentId ||
+          (expected.title || expected.url) !== selected.title
+        )
+          throw new LocalizedError(message('bookmarks.errors.changed_in_another_window'));
         askConfirmation(
           message('bookmarks.delete.title'),
           message('bookmarks.delete.description', { bookmark_name: selected.title }),
-          () => run(() => bookmarkActions.remove(selected.id)),
+          () => run(() => bookmarkActions.remove(expected)),
         );
+      }
       if (name === 'thumbnail') {
         notice.value = message('thumbnails.status.opening_website');
         capturing.value = true;

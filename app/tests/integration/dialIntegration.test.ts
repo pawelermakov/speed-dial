@@ -344,7 +344,7 @@ describe('browser bookmarks source', () => {
     expect(fixture.bookmarks.source.rootId).toBe(initial);
     expect(await settingsPort.getValue()).toBeNull();
     expect((await fixture.snapshots.load(false)).settings).toEqual(defaults);
-    expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
+    expect(await (await db.assets.get('background'))?.blob?.text()).toBe('old');
   });
   it('does not switch roots when settings or tree access fails', async () => {
     await setup();
@@ -365,7 +365,7 @@ describe('browser bookmarks source', () => {
     ).rejects.toThrowLocalized('Settings failure');
     expect(write).not.toHaveBeenCalled();
     expect(rootId).toBe(initial);
-    expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
+    expect(await (await db.assets.get('background'))?.blob?.text()).toBe('old');
     vi.spyOn(api, 'getTree').mockRejectedValueOnce(new Error('Permission denied'));
     await expect(
       fixture.preferences.saveSettings({ settings: { ...defaults }, rootId: 'other' }),
@@ -383,11 +383,72 @@ describe('browser bookmarks source', () => {
       title: 'Moved',
       parentId: folder.id,
     });
-    await fixture.bookmarks.actions.renameFolder(folder.id, 'B');
-    await expect(fixture.bookmarks.actions.removeFolder('other')).rejects.toThrow();
-    await expect(fixture.bookmarks.actions.renameFolder('other', 'Wrong')).rejects.toThrow();
-    await fixture.bookmarks.actions.removeFolder(folder.id);
+    const { actions, source } = fixture.bookmarks;
+    await actions.renameFolder(folder, 'B');
+    const system = await source.folder('other');
+    await expect(actions.removeFolder(system)).rejects.toThrow();
+    await expect(actions.renameFolder(system, 'Wrong')).rejects.toThrow();
+    await actions.removeFolder(await actions.folderForRemoval(folder.id));
     expect(await api.getChildren('other')).toEqual([]);
+  });
+  it.each(['title', 'url', 'parent'])(
+    'requires a fresh deletion confirmation after a bookmark changes its %s',
+    async (change) => {
+      await setup();
+      const { source, actions } = fixture.bookmarks;
+      const id = await add();
+      const expected = await source.bookmark(id);
+      if (change === 'parent') {
+        const folder = await api.create({ parentId: source.rootId!, title: 'Destination' });
+        await api.move(id, { parentId: folder.id });
+      } else {
+        await api.update(id, change === 'title' ? { title: '' } : { url: 'https://new.example/' });
+      }
+      const remove = vi.spyOn(api, 'remove');
+      await expect(actions.remove(expected)).rejects.toThrowLocalized('другом окне');
+      expect(remove).not.toHaveBeenCalled();
+      await actions.remove(await source.bookmark(id));
+      expect(remove).toHaveBeenCalledExactlyOnceWith(id);
+    },
+  );
+  it('does not revert an external folder rename on submission of the untouched form', async () => {
+    await setup();
+    const { source, actions } = fixture.bookmarks;
+    const before = await api.create({ parentId: source.rootId!, title: 'Original' });
+    const after = await api.update(before.id, { title: 'Changed elsewhere' });
+    const update = vi.spyOn(api, 'update');
+    await expect(actions.renameFolder(before, before.title)).rejects.toThrow();
+    expect(update).not.toHaveBeenCalled();
+    expect(await source.node(before.id)).toEqual(after);
+    await actions.renameFolder(after, 'New');
+    expect(update).toHaveBeenCalledExactlyOnceWith(before.id, { title: 'New' });
+  });
+  it('compares the whole folder being deleted, ignoring changes to unrelated siblings', async () => {
+    await setup();
+    const { source, actions } = fixture.bookmarks;
+    const sibling = await api.create({ parentId: source.rootId!, title: 'Other' });
+    const folder = await api.create({ parentId: source.rootId!, title: 'Target' });
+    const nested = await api.create({ parentId: folder.id, title: 'Hidden' });
+    const before = await actions.folderForRemoval(folder.id);
+    const mark = await api.create({
+      parentId: nested.id,
+      title: 'New',
+      url: 'https://new.example/',
+    });
+    const removeTree = vi.spyOn(api, 'removeTree');
+    await expect(actions.removeFolder(before)).rejects.toThrow();
+    const afterAdd = await actions.folderForRemoval(folder.id);
+    await api.update(mark.id, { url: 'https://changed.example/' });
+    await expect(actions.removeFolder(afterAdd)).rejects.toThrow();
+    const afterEdit = await actions.folderForRemoval(folder.id);
+    await api.update(folder.id, { title: 'Renamed' });
+    await expect(actions.removeFolder(afterEdit)).rejects.toThrow();
+    expect(removeTree).not.toHaveBeenCalled();
+    expect((await source.node(mark.id)).url).toBe('https://changed.example/');
+    const fresh = await actions.folderForRemoval(folder.id);
+    await api.move(sibling.id, { index: 1 });
+    await actions.removeFolder(fresh);
+    expect((await api.getChildren(source.rootId!)).map((row) => row.id)).toEqual([sibling.id]);
   });
   it('keeps the current folder when saving visual preferences for the same source', async () => {
     await setup();
@@ -504,7 +565,7 @@ describe('browser bookmarks source', () => {
     await fixture.backup.reset();
     expect((await fixture.snapshots.load()).tabs[0]?.id).toBe(id);
     expect((await fixture.snapshots.load()).settings).toEqual(defaults);
-    await fixture.bookmarks.actions.remove(id);
+    await fixture.bookmarks.actions.remove(await fixture.bookmarks.source.bookmark(id));
     expect((await fixture.snapshots.load()).tabs).toEqual([]);
   });
   it('ignores stale assets on URL change, keeps them on external move/title change', async () => {
@@ -686,7 +747,7 @@ describe('browser bookmarks source', () => {
     const [a, b] = (await api.getChildren(fixture.bookmarks.source.rootId!)).filter(
       (node) => !node.url,
     );
-    await fixture.bookmarks.actions.renameFolder(a!.id, 'New');
+    await fixture.bookmarks.actions.renameFolder(a!, 'New');
     await fixture.bookmarks.actions.moveFolder(b!.id, a!.id);
     expect((await fixture.snapshots.load()).folders.map((node) => node.title)).toEqual([
       'Speed Dial',
@@ -696,10 +757,9 @@ describe('browser bookmarks source', () => {
     fixture.bookmarks.source.activeId = a!.id;
     await api.move(a!.id, { parentId: 'other' });
     expect((await fixture.snapshots.load()).activeId).toBe(fixture.bookmarks.source.rootId);
-    await fixture.bookmarks.actions.removeFolder(b!.id);
-    await expect(
-      fixture.bookmarks.actions.removeFolder(fixture.bookmarks.source.rootId!),
-    ).rejects.toThrow();
+    const { actions, source } = fixture.bookmarks;
+    await actions.removeFolder(await actions.folderForRemoval(b!.id));
+    await expect(actions.removeFolder(await source.rootNode())).rejects.toThrow();
     await api.removeTree(fixture.bookmarks.source.rootId!);
     expect((await fixture.snapshots.load()).rootId).toBe('other');
     expect((await api.getChildren('other')).length).toBe(1);
@@ -1172,7 +1232,7 @@ describe('selected backup sections', () => {
       warnings: [],
     });
     expect((await fixture.snapshots.load()).settings.width).toBe(50);
-    expect(await (await db.assets.get('background'))!.blob.text()).toBe('old');
+    expect(await (await db.assets.get('background'))?.blob?.text()).toBe('old');
     const write = vi.spyOn(settingsPort, 'prepareWrite');
     expect(await fixture.backup.importData(data, '', undefined, only('background'))).toEqual({
       bookmarks: 0,
@@ -1182,7 +1242,7 @@ describe('selected backup sections', () => {
       warnings: [],
     });
     expect(write).not.toHaveBeenCalled();
-    expect(await (await db.assets.get('background'))!.blob.text()).toBe('new');
+    expect(await (await db.assets.get('background'))?.blob?.text()).toBe('new');
     expect(await api.getTree()).toEqual(tree);
     await fixture.backup.importData(
       { bookmarks: false, entries: [], background: null },

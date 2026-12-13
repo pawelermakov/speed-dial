@@ -8,12 +8,30 @@ import { errorMessage } from '../../../common/i18n/errors';
 import type { AutoNameTicket, BookmarkNode } from '../entities/models';
 import { isBookmark, isFolder } from '../helpers/folders';
 
-function matchesBookmark(node: BookmarkNode, expected: EditBookmarkInput['expected']) {
+function matchesBookmark(
+  node: BookmarkNode,
+  expected?: Pick<BookmarkNode, 'url' | 'title' | 'parentId'>,
+) {
   return (
     !expected ||
     (node.url === expected.url &&
       node.title === expected.title &&
       node.parentId === expected.parentId)
+  );
+}
+// A sibling can change the folder's index without changing the tree being deleted.
+// Compare the ordered children, including hidden descendants and separators.
+function sameTree(node: BookmarkNode, expected: BookmarkNode): boolean {
+  const children = node.children ?? [];
+  const previous = expected.children ?? [];
+  return (
+    node.id === expected.id &&
+    node.type === expected.type &&
+    node.unmodifiable === expected.unmodifiable &&
+    node.folderType === expected.folderType &&
+    matchesBookmark(node, expected) &&
+    children.length === previous.length &&
+    children.every((child, index) => sameTree(child, previous[index]!))
   );
 }
 export class BookmarkActions implements IBookmarkActions {
@@ -136,12 +154,30 @@ export class BookmarkActions implements IBookmarkActions {
       await this.ports.api.update(id, { title });
     });
   }
-  async cache(
+  cache: IBookmarkActions['cache'] = (id, url, resource, source, expected) =>
+    this.ports.assets.put(
+      id,
+      url,
+      resource,
+      source,
+      (write) => this.ports.lock(() => this.commitAsset(id, url, expected, write)),
+      resource === 'favicon' && !expected && typeof source === 'function',
+    );
+
+  // Import already holds the data lock for the entire restore.
+  restoreAsset: IBookmarkActions['restoreAsset'] = async (id, url, resource, blob, expected) => {
+    const saved = await this.ports.assets.put(id, url, resource, blob, (write) =>
+      this.commitAsset(id, url, expected, write),
+    );
+    if (!saved)
+      throw this.ports.presentation.error(message('bookmarks.errors.changed_before_saving_image'));
+  };
+
+  private async commitAsset(
     id: string,
     url: string,
-    resource: 'thumbnail' | 'favicon',
-    blob: Blob,
-    expected?: { title: string; parentId?: string },
+    expected: { title: string; parentId?: string } | undefined,
+    write: () => Promise<boolean>,
   ) {
     const node = await this.ports.source.node(id);
     if (
@@ -149,10 +185,19 @@ export class BookmarkActions implements IBookmarkActions {
       (expected && (node.title !== expected.title || node.parentId !== expected.parentId))
     )
       throw this.ports.presentation.error(message('bookmarks.errors.changed_before_saving_image'));
-    await this.ports.assets.put(id, url, resource, blob);
+    return write();
   }
-  async remove(id: string) {
-    await this.ports.source.bookmark(id);
+  async remove(expected: BookmarkNode) {
+    const { id } = expected;
+    await this.ports.source.parent(expected.parentId);
+    const current = await this.ports.source.node(id);
+    if (
+      !isBookmark(current) ||
+      !current.parentId ||
+      current.unmodifiable ||
+      !matchesBookmark(current, expected)
+    )
+      throw this.ports.presentation.error(message('bookmarks.errors.changed_in_another_window'));
     await this.ports.api.remove(id);
     // The native removal already succeeded. Attempt both local cleanups even
     // if IndexedDB is temporarily unavailable.
@@ -231,15 +276,33 @@ export class BookmarkActions implements IBookmarkActions {
       throw this.ports.presentation.error(message('folders.errors.protected_root'));
     return node;
   }
-  async renameFolder(id: string, title: string) {
-    await this.childFolder(id);
+  async renameFolder(expected: BookmarkNode, title: string) {
     if (!title.trim()) throw this.ports.presentation.error(message('validation.name.required'));
-    if ((await this.childFolder(id)).title !== title.trim())
-      await this.ports.api.update(id, { title: title.trim() });
+    const current = await this.childFolder(expected.id);
+    if (current.title !== expected.title || current.parentId !== expected.parentId)
+      throw this.ports.presentation.error(message('folders.errors.changed_in_another_window'));
+    if (current.title !== title.trim())
+      await this.ports.api.update(expected.id, { title: title.trim() });
   }
-  async removeFolder(id: string) {
-    await this.childFolder(id);
-    await this.ports.api.removeTree(id);
+  async folderForRemoval(id: string) {
+    const folder = await this.childFolder(id);
+    const [tree] = await this.ports.api.getSubTree(id);
+    if (
+      !tree ||
+      tree.id !== id ||
+      !isFolder(tree) ||
+      tree.unmodifiable ||
+      tree.folderType ||
+      (tree.parentId !== undefined && tree.parentId !== folder.parentId)
+    )
+      throw this.ports.presentation.error(message('folders.errors.changed_in_another_window'));
+    return { ...tree, parentId: folder.parentId };
+  }
+  async removeFolder(expected: BookmarkNode) {
+    const current = await this.folderForRemoval(expected.id);
+    if (!sameTree(current, expected))
+      throw this.ports.presentation.error(message('folders.errors.changed_in_another_window'));
+    await this.ports.api.removeTree(expected.id);
   }
   async moveFolder(id: string, beforeId: string) {
     await this.childFolder(id);

@@ -182,6 +182,7 @@
   "folders.display.duplicate_root_name": "{folder_name} (папка)",
   "folders.edit.title": "Изменить папку",
   "folders.errors.changed_before_drop": "Папка изменилась; повторите перетаскивание.",
+  "folders.errors.changed_in_another_window": "Папка или её содержимое изменились. Откройте диалог заново.",
   "folders.errors.load_failed": "Не удалось загрузить папки. {error}",
   "folders.errors.none_selected": "Папка не выбрана.",
   "folders.errors.protected_root": "Основная папка защищена.",

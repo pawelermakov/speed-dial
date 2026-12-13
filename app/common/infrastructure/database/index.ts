@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { TileAssetRecord } from './models';
+import type { SharedAssetRecord, TileAssetRecord } from './models';
 export class DialDatabase extends Dexie {
   autoNames!: Table<
     {
@@ -11,7 +11,7 @@ export class DialDatabase extends Dexie {
     string
   >;
   tileAssets!: Table<TileAssetRecord, [string, string]>;
-  assets!: Table<{ key: string; blob: Blob }, string>;
+  assets!: Table<SharedAssetRecord, string>;
   constructor(name = 'SpeedDialX') {
     super(name);
     this.version(3).stores({

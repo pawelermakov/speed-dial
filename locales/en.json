@@ -182,6 +182,7 @@
   "folders.display.duplicate_root_name": "{folder_name} (folder)",
   "folders.edit.title": "Edit folder",
   "folders.errors.changed_before_drop": "The folder changed; drag the item again.",
+  "folders.errors.changed_in_another_window": "The folder or its contents have changed. Reopen the dialog.",
   "folders.errors.load_failed": "Could not load folders. {error}",
   "folders.errors.none_selected": "No folder selected.",
   "folders.errors.protected_root": "The main folder is protected.",
