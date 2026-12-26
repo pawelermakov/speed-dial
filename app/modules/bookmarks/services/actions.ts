@@ -62,9 +62,11 @@ export class BookmarkActions implements IBookmarkActions {
     pendingEdit?: AutoNameTicket['pendingEdit'],
   ) {
     // Optional provenance: failure must never turn a saved bookmark into a failed submit.
-    await this.ports.metadata
-      .put({ bookmarkId, url, token: crypto.randomUUID(), pendingEdit })
-      .catch(() => {});
+    const token = crypto.randomUUID();
+    return this.ports.metadata.put({ bookmarkId, url, token, pendingEdit }).then(
+      () => token,
+      () => undefined,
+    );
   }
   async edit({
     id,
@@ -99,10 +101,11 @@ export class BookmarkActions implements IBookmarkActions {
     const nextTitle = automatic ? new URL(url).hostname : title;
     const capture = before.url !== url;
     const changed = capture || before.title !== nextTitle;
-    if (!automatic || changed || titleEdited || !marker) {
+    let pendingToken: string | undefined;
+    if (changed) {
       await this.ports.metadata.delete(id).catch(() => {});
       if (automatic)
-        await this.markAutoName(id, url, {
+        pendingToken = await this.markAutoName(id, url, {
           url: capture,
           title: before.title !== nextTitle,
           previousUrl: before.url,
@@ -124,7 +127,17 @@ export class BookmarkActions implements IBookmarkActions {
         });
       }
     } catch (error) {
-      await this.ports.metadata.delete(id).catch(() => {});
+      // Moving the bookmark invalidates the edit, but not the provenance of its title.
+      const latest = await this.ports.source.node(id).catch(() => undefined);
+      const previous =
+        latest &&
+        latest.id === before.id &&
+        isBookmark(latest) &&
+        latest.url === before.url &&
+        latest.title === before.title
+          ? marker
+          : undefined;
+      await this.ports.metadata.rollback(id, pendingToken, previous).catch(() => {});
       throw error;
     }
     if (parentId && parentId !== before.parentId) {
@@ -144,6 +157,11 @@ export class BookmarkActions implements IBookmarkActions {
         if (!changed) throw error;
         return { saved, capture, error: errorMessage(error) };
       }
+    }
+    // With no native update, defer metadata-only edits until a requested move succeeds.
+    if (!changed && titleEdited) {
+      if (automatic) await this.markAutoName(id, url);
+      else await this.ports.metadata.delete(id).catch(() => {});
     }
     return capture;
   }

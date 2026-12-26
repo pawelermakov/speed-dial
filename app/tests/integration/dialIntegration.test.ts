@@ -820,6 +820,84 @@ describe('browser bookmarks source', () => {
 });
 
 describe('full backup resources and explicit destination', () => {
+  it.each(['Draft', ''])(
+    'preserves automatic naming if the bookmark itself moves during edit %j',
+    async (title) => {
+      await setup();
+      const parentId = fixture.bookmarks.source.rootId!;
+      const work = await api.create({ parentId, title: 'Work' });
+      const other = await api.create({ parentId, title: 'Private' });
+      const url = 'https://auto.invalid/';
+      const { actions, source } = fixture.bookmarks;
+      const id = await actions.add({ url, title: '', parentId });
+      const ticket = await actions.autoNameTicket(id);
+      const parent = source.parent.bind(source);
+      vi.spyOn(source, 'parent').mockImplementation(async (key) => {
+        const snapshot = await parent(key);
+        if (key === work.id && api.nodes.get(id)?.parentId === parentId)
+          await api.move(id, { parentId: other.id });
+        return snapshot;
+      });
+      await expect(
+        actions.edit({
+          id,
+          title,
+          url: title ? url : 'https://different.invalid/',
+          parentId: work.id,
+          expectedParent: work,
+        }),
+      ).rejects.toThrowLocalized('другом окне');
+      expect(await source.node(id)).toMatchObject({
+        url,
+        title: 'auto.invalid',
+        parentId: other.id,
+      });
+      expect(await actions.autoNameTicket(id)).toEqual(ticket);
+      expect((await fixture.backup.exportData()).entries).toContainEqual({
+        title: 'Private',
+        children: [{ url, title: 'auto.invalid', autoName: true }],
+      });
+      await actions.applyCapturedTitle(id, url, 'Captured name', ticket);
+      expect((await source.node(id)).title).toBe('Captured name');
+    },
+  );
+  it.each(['Draft', ''])(
+    'keeps automatic naming when a late destination check rejects %j',
+    async (title) => {
+      await setup();
+      const parentId = fixture.bookmarks.source.rootId!;
+      const target = await api.create({ parentId, title: 'Work' });
+      const url = 'https://auto.invalid/';
+      const { actions, source } = fixture.bookmarks;
+      const id = await actions.add({ title: '', url, parentId });
+      const ticket = await actions.autoNameTicket(id);
+      const parent = source.parent.bind(source);
+      vi.spyOn(source, 'parent').mockImplementation(async (key) => {
+        const snapshot = await parent(key);
+        if (key === target.id && snapshot.title === 'Work')
+          await api.update(target.id, { title: 'Archive' });
+        return snapshot;
+      });
+      await expect(
+        actions.edit({
+          id,
+          title,
+          url: title ? url : 'https://different.invalid/',
+          parentId: target.id,
+          expectedParent: target,
+        }),
+      ).rejects.toThrowLocalized('Папка изменилась');
+      expect(await source.node(id)).toMatchObject({ title: 'auto.invalid', url, parentId });
+      expect(await actions.autoNameTicket(id)).toEqual(ticket);
+      expect((await fixture.backup.exportData()).entries).toContainEqual({
+        title: 'auto.invalid',
+        url,
+        autoName: true,
+      });
+      await actions.applyCapturedTitle(id, url, 'Captured name', ticket);
+      expect((await source.node(id)).title).toBe('Captured name');
+    },
+  );
   it.each([false, true])(
     'checks the nested folder before another write (image=%s)',
     async (image) => {

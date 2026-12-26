@@ -47,6 +47,36 @@ it('refuses to create or update in a renamed destination before modifying the bo
   expect(await module.source.node(before.id)).toMatchObject(before);
   expect(await api.getChildren(target.id)).toEqual([]);
 });
+it('preserves a newer ticket when a pending native update fails', async () => {
+  const url = 'https://auto.invalid/';
+  const id = await module.actions.add({ url, title: '' });
+  const newer = { bookmarkId: id, url, token: crypto.randomUUID() };
+  vi.spyOn(api, 'update').mockImplementationOnce(async () => {
+    await db.autoNames.put(newer);
+    throw new Error('Update refused');
+  });
+  await expect(
+    module.actions.edit({ id, url: 'https://different.invalid/', title: '' }),
+  ).rejects.toThrow('Update refused');
+  expect(await module.actions.autoNameTicket(id)).toEqual(newer);
+});
+it('commits an explicit domain name only after a successful move', async () => {
+  const url = 'https://auto.invalid/';
+  const folder = await api.create({ parentId: 'other', title: 'Work' });
+  const id = await module.actions.add({ url, title: '' });
+  const ticket = await module.actions.autoNameTicket(id);
+  const edit = { id, url, title: 'auto.invalid', parentId: folder.id, titleEdited: true };
+  vi.spyOn(api, 'move').mockRejectedValueOnce(new Error('Move refused'));
+  await expect(module.actions.edit(edit)).rejects.toThrow('Move refused');
+  expect(await module.actions.autoNameTicket(id)).toEqual(ticket);
+  await module.actions.edit(edit);
+  expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+  await module.actions.applyCapturedTitle(id, url, 'Captured title', ticket);
+  expect(await module.source.node(id)).toMatchObject({
+    title: 'auto.invalid',
+    parentId: folder.id,
+  });
+});
 it('leaves an intentionally empty native name untouched on a move', async () => {
   const folder = await api.create({ parentId: 'other', title: 'Destination' });
   const { id } = await api.create({ parentId: 'other', url: 'https://audit.invalid/', title: '' });
@@ -80,6 +110,7 @@ it.each(['edit', 'capture'])(
         );
       else await module.actions.applyCapturedTitle(id, url, 'Captured title', ticket);
       expect((await module.source.node(id)).title).toBe('External');
+      expect(await module.actions.autoNameTicket(id)).toBeUndefined();
     } finally {
       pending.mockRestore();
     }
