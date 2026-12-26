@@ -8,6 +8,7 @@ import type { ContextState } from './screenTypes';
 import type { BookmarkNode, IBookmarksSource, IBookmarkActions } from '../modules/bookmarks';
 import type { useConfirmation } from './useConfirmation';
 export function useFolderActions({
+  editorVersion,
   source,
   bookmarkActions,
   snapshot,
@@ -21,6 +22,7 @@ export function useFolderActions({
   closeSearch,
   askConfirmation,
 }: Pick<DialState, 'snapshot' | 'notice' | 'run' | 'refresh' | 'revision'> & {
+  editorVersion: Ref<number>;
   source: Pick<IBookmarksSource, 'selectFolder'>;
   bookmarkActions: Pick<
     IBookmarkActions,
@@ -59,6 +61,7 @@ export function useFolderActions({
   }
   async function beginFolder() {
     if (disabled.value || !snapshot.value.rootId) return;
+    editorVersion.value++;
     context.value = undefined;
     editingFolder.value = undefined;
     folderDialogError.value = '';
@@ -93,8 +96,16 @@ export function useFolderActions({
     }
     if (!id || id === snapshot.value.rootId) return;
     if (name === 'rename') {
-      if (disabled.value) return;
-      const folder = await bookmarkActions.childFolder(id);
+      if (disabled.value || editingFolder.value || creatingFolder.value) return;
+      const request = ++editorVersion.value;
+      let folder: BookmarkNode;
+      try {
+        folder = await bookmarkActions.childFolder(id);
+      } catch (error) {
+        if (request === editorVersion.value) notice.value = errorMessage(error);
+        return;
+      }
+      if (request !== editorVersion.value || disabled.value) return;
       creatingFolder.value = false;
       folderDialogError.value = '';
       editingFolder.value = folder;

@@ -164,6 +164,65 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
     await exec('try{await api.bookmarks.get(descendant);return true;}catch{return false;}'),
     false,
   );
+  // Let a second editor open while the first native read is still pending.
+  for (const kind of ['folder', 'bookmark']) {
+    const isFolder = kind === 'folder',
+      selector = isFolder ? '.folder-tab' : '.bookmark',
+      input = isFolder ? '#folder-name' : '#bookmark-title',
+      label = isFolder ? 'Изменить папку' : 'Изменить закладку';
+    await exec(
+      `const extra=arguments[0]?{}:{url:'https://audit.invalid/'};
+      window.editIds=[];
+      for(const title of ['Original A','Original B']) editIds.push((await api.bookmarks.create({parentId:parityRoot,title,...extra})).id);
+      const get=api.bookmarks.get.bind(api.bookmarks);window.releaseEditor=null;
+      api.bookmarks.get=async(id,...args)=>{
+        if(id===editIds[0]&&!window.releaseEditor)await new Promise(resolve=>window.releaseEditor=resolve);
+        return get(id,...args)};
+      window.restoreEditor=()=>api.bookmarks.get=get;`,
+      isFolder,
+    );
+    await until('return document.querySelectorAll("' + selector + '").length===2;');
+    const row = async (index) =>
+      selector +
+      '[data-' +
+      kind +
+      '-id="' +
+      (await exec('return editIds[arguments[0]];', index)) +
+      '"]';
+    await menuAction(await row(0), label);
+    await until('return typeof releaseEditor==="function";');
+    await menuAction(await row(1), label);
+    await until('return document.querySelector("' + input + '")?.value==="Original B";');
+    await exec('releaseEditor();await new Promise(r=>setTimeout(r,180));restoreEditor();');
+    assert.equal(
+      await exec('return document.querySelector(arguments[0]).value;', input),
+      'Original B',
+    );
+    await exec('document.querySelector(arguments[0]).form.requestSubmit();', input);
+    await until('return !document.querySelector("' + input + '");');
+    assert.deepEqual(
+      await exec(
+        'return Promise.all(editIds.map(async id=>(await api.bookmarks.get(id))[0].title));',
+      ),
+      ['Original A', 'Original B'],
+    );
+  }
+  await exec(
+    'for(const id of (await api.bookmarks.getChildren(parityRoot)).filter(e=>!e.url).map(e=>e.id))await api.bookmarks.update(id,{title:"Confirmation test"});',
+  );
+  await menuAction('.bookmark', 'Изменить закладку');
+  await until('return document.querySelectorAll("#bookmark-folder option").length===3;');
+  assert.equal(
+    await exec(
+      'return new Set([...document.querySelectorAll("#bookmark-folder option")].map(o=>o.textContent.trim())).size;',
+    ),
+    3,
+  );
+  await exec(
+    'const url=document.querySelector("#bookmark-url");url.value="http://010.010.010.010/path";url.dispatchEvent(new Event("input",{bubbles:true}));',
+  );
+  await until('return document.querySelector(".bookmark-form button[type=submit]").disabled;');
+  await key('Escape');
   assert.deepEqual(await exec('return errors;'), []);
   caseDone('confirmation-actions-and-artifacts');
   console.log(

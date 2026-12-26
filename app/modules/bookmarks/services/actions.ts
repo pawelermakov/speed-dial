@@ -72,12 +72,13 @@ export class BookmarkActions implements IBookmarkActions {
       if (before.url !== url) throw error;
       webUrl = false;
     }
-    if (!title.trim()) title = '';
+    if (!titleEdited) title = before.title;
+    else if (!title.trim()) title = '';
     if (parentId) await this.ports.source.parent(parentId);
     const marker = webUrl ? await this.ports.metadata.get(id).catch(() => undefined) : undefined;
     const automatic =
       webUrl &&
-      (!title ||
+      ((!title && titleEdited) ||
         (!titleEdited &&
           marker?.url === before.url &&
           before.title === new URL(before.url!).hostname));
@@ -95,8 +96,18 @@ export class BookmarkActions implements IBookmarkActions {
         });
     }
     try {
-      if (changed)
-        await this.ports.api.update(id, { ...(capture ? { url } : {}), title: nextTitle });
+      if (changed) {
+        // The browser editor is not covered by our lock. Recheck after metadata I/O.
+        const latest = await this.ports.source.node(id);
+        if (latest.unmodifiable || !matchesBookmark(latest, before))
+          throw this.ports.presentation.error(
+            message('bookmarks.errors.changed_in_another_window'),
+          );
+        await this.ports.api.update(id, {
+          ...(capture ? { url } : {}),
+          ...(before.title !== nextTitle ? { title: nextTitle } : {}),
+        });
+      }
     } catch (error) {
       await this.ports.metadata.delete(id).catch(() => {});
       throw error;
@@ -151,6 +162,8 @@ export class BookmarkActions implements IBookmarkActions {
       }
       if (node.url !== url || node.title !== new URL(url).hostname) return;
       await this.ports.metadata.delete(id);
+      const latest = await this.ports.source.node(id);
+      if (latest.unmodifiable || !matchesBookmark(latest, node)) return;
       await this.ports.api.update(id, { title });
     });
   }

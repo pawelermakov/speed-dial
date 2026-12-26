@@ -12,10 +12,12 @@ import type {
   PartialBookmarkEdit,
 } from '../modules/bookmarks';
 import { normalizeUrl } from '../common/helpers/url';
+import { folderOptionLabels } from '../modules/bookmarks/folders';
 import type { DialState } from './screenTypes';
 import type { Ref } from 'vue';
 
 export function useBookmarkActions({
+  editorVersion = ref(0),
   source,
   bookmarkActions,
   data,
@@ -29,6 +31,7 @@ export function useBookmarkActions({
   revision,
   searching,
 }: Pick<DialState, 'snapshot' | 'notice' | 'run' | 'refresh' | 'announce' | 'revision'> & {
+  editorVersion?: Ref<number>;
   source: Pick<IBookmarksSource, 'rootNode' | 'choices' | 'bookmark' | 'parent'>;
   bookmarkActions: Pick<IBookmarkActions, 'add' | 'edit' | 'reorder'>;
   data: Pick<BookmarksDataPort, 'getChildren'>;
@@ -45,26 +48,36 @@ export function useBookmarkActions({
   const dialogFolders = ref<Folder[]>([]);
   let pendingCapture = false;
   async function openBookmark(bookmark?: Bookmark) {
-    if (disabled.value) return;
+    if (disabled.value || bookmarkDialog.value) return;
+    const request = ++editorVersion.value;
     try {
       const root = await source.rootNode();
-      const [choices, children] = await Promise.all([source.choices(), data.getChildren(root.id)]);
+      if (request !== editorVersion.value) return;
+      const [choices, children, selected] = await Promise.all([
+        source.choices(),
+        data.getChildren(root.id),
+        bookmark && source.bookmark(bookmark.id),
+      ]);
+      if (request !== editorVersion.value || disabled.value) return;
       const choiceIds = new Set(choices.map((choice) => choice.id));
-      dialogFolders.value = [
-        { id: root.id, title: root.title, index: -1 },
+      const rootTitle = choices.find((row) => row.id === root.id)?.title || root.title;
+      dialogFolders.value = folderOptionLabels([
+        { id: root.id, path: rootTitle, index: -1 },
         ...children
           .filter((row) => !row.url && choiceIds.has(row.id))
-          .map((row) => ({ id: row.id, title: row.title, index: row.index ?? 0 })),
-      ];
-      editing.value = bookmark
-        ? ({ ...bookmark, ...(await source.bookmark(bookmark.id)) } as Bookmark)
-        : undefined;
+          .map((row) => ({
+            id: row.id,
+            path: row.title === rootTitle ? rootTitle + ' / ' + row.title : row.title,
+            index: row.index ?? 0,
+          })),
+      ]).map(({ id, label, index }) => ({ id, title: label, index }));
+      editing.value = bookmark && selected ? { ...bookmark, ...selected } : undefined;
       pendingCapture = false;
       dialogError.value = '';
       folderError.value = '';
       bookmarkDialog.value = true;
     } catch (error) {
-      notice.value = errorMessage(error);
+      if (request === editorVersion.value) notice.value = errorMessage(error);
     }
   }
 

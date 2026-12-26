@@ -1,4 +1,4 @@
-import { computed, shallowRef } from 'vue';
+import { computed, shallowRef, ref, watch, onUnmounted } from 'vue';
 import { useServices } from './useServices';
 import { useDial } from './useDial';
 import { useTheme } from '../modules/appearance/composables';
@@ -37,7 +37,10 @@ export function useNewtabScreen() {
     snapshot: dial.snapshot,
     revision: dial.revision,
   });
+  // Only the latest editor request may publish a dialog after native reads.
+  const editorVersion = ref(0);
   const bookmarks = useBookmarkActions({
+    editorVersion,
     source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,
     data: bookmarkModule.data,
@@ -52,6 +55,7 @@ export function useNewtabScreen() {
     searching: search.searching,
   });
   const folders = useFolderActions({
+    editorVersion,
     source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,
     snapshot: dial.snapshot,
@@ -88,6 +92,11 @@ export function useNewtabScreen() {
       folders.creatingFolder.value ||
       !!folders.editingFolder.value,
   );
+  const invalidateEditor = () => {
+    editorVersion.value++;
+  };
+  watch([overlayOpen, () => dial.snapshot.value.rootId], invalidateEditor, { flush: 'sync' });
+  onUnmounted(invalidateEditor);
   const focus = useScreenFocus({
     snapshot: dial.snapshot,
     results: search.results,

@@ -26,6 +26,44 @@ beforeEach(async () => {
 afterEach(async () => {
   await db.delete();
 });
+it('leaves an intentionally empty native name untouched on a move', async () => {
+  const folder = await api.create({ parentId: 'other', title: 'Destination' });
+  const { id } = await api.create({ parentId: 'other', url: 'https://audit.invalid/', title: '' });
+  await module.actions.edit({
+    id,
+    url: 'https://audit.invalid/',
+    title: '',
+    titleEdited: false,
+    parentId: folder.id,
+  });
+  expect(await module.source.node(id)).toMatchObject({ title: '', parentId: folder.id });
+  expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+});
+it.each(['edit', 'capture'])(
+  'rechecks the native name after metadata access during %s',
+  async (mode) => {
+    const url = 'https://audit.invalid/';
+    const id = await module.actions.add({ url, title: '' });
+    const ticket = await module.actions.autoNameTicket(id);
+    const original = AutoNameStore.prototype.delete;
+    const pending = vi
+      .spyOn(AutoNameStore.prototype, 'delete')
+      .mockImplementationOnce(async function (this: AutoNameStore, key) {
+        await original.call(this, key);
+        await api.update(id, { title: 'External' });
+      });
+    try {
+      if (mode === 'edit')
+        await expect(module.actions.edit({ id, url, title: 'Draft' })).rejects.toBeInstanceOf(
+          LocalizedError,
+        );
+      else await module.actions.applyCapturedTitle(id, url, 'Captured title', ticket);
+      expect((await module.source.node(id)).title).toBe('External');
+    } finally {
+      pending.mockRestore();
+    }
+  },
+);
 it('creates directly in the selected folder and rejects foreign/stale parents', async () => {
   const folder = await api.create({ parentId: 'other', title: 'Work' });
   const id = await module.actions.add({ url: 'example.com', title: '', parentId: folder.id });

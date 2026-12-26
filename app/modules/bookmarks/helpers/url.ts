@@ -14,7 +14,7 @@ export function normalizeBookmarkUrl(input: string): string {
     // dotted-decimal address the user actually entered instead.
     if (
       !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(rawHost) ||
-      rawHost.split('.').some((part) => Number(part) > 255)
+      rawHost.split('.').some((part) => /^0\d/.test(part) || Number(part) > 255)
     )
       throw new LocalizedError(message('validation.url.full_ip_required'));
     return value;

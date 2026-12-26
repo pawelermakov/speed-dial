@@ -83,9 +83,9 @@ export function defaultFolderId(choices: FolderChoice[]): string | null {
   return account.length === 1 ? account[0]!.id : others.length === 1 ? others[0]!.id : null;
 }
 // Display labels only: native folder names and IDs remain unchanged.
-export function folderOptionLabels(
-  choices: FolderChoice[],
-): Array<FolderChoice & { label: string }> {
+export function folderOptionLabels<T extends { path: string }>(
+  choices: T[],
+): Array<T & { label: string }> {
   const names = new Set(choices.map((row) => row.path)),
     used = new Set<string>();
   return choices.map((row) => {
