@@ -19,6 +19,18 @@ async function check(name, { exec, until, key, resize, shot }) {
   await until(
     'return !!document.querySelector(".folder-root")&&!document.querySelector(".settings-trigger").disabled;',
   );
+  await openData(exec, until);
+  await openExport(exec, until);
+  await selectSections(exec, ['Изображения закладок']);
+  assert.equal(
+    await exec(
+      'return [...document.querySelectorAll(".data-management button")].find(e=>e.textContent.trim()==="Экспортировать").disabled;',
+    ),
+    true,
+  );
+  await dataClick(exec, 'Назад');
+  await key('Escape');
+  await until('return !document.querySelector(".data-management");');
   await exec(
     'window.api=globalThis.browser??chrome;window.errors=[];addEventListener("error",e=>errors.push(e.message));addEventListener("unhandledrejection",e=>errors.push(String(e.reason)));window.confirm=()=>{throw Error("System confirmation");};const {rootFolderId}=await api.storage.local.get("rootFolderId");window.source=(await api.bookmarks.create({parentId:rootFolderId,title:"Backup source"})).id;window.destination=(await api.bookmarks.create({parentId:rootFolderId,title:"Restore here"})).id;window.idA=(await api.bookmarks.create({parentId:source,title:"example.com",url:"https://example.com/"})).id;window.folderA=(await api.bookmarks.create({parentId:source,title:"Folder A"})).id;window.idB=(await api.bookmarks.create({parentId:folderA,title:"Duplicate",url:"https://example.com/"})).id;await api.bookmarks.create({parentId:source,title:"Empty folder"});window.testDB=await new Promise(resolve=>{const r=indexedDB.open("SpeedDialX");r.onsuccess=()=>resolve(r.result);});window.image=async color=>{const c=document.createElement("canvas");c.width=16;c.height=16;c.getContext("2d").fillStyle=color;c.getContext("2d").fillRect(0,0,16,16);return new Promise(r=>c.toBlob(r,"image/png"));};const red=await image("#ff0000"),blue=await image("#0000ff");await new Promise((resolve,reject)=>{const tx=testDB.transaction(["tileAssets","assets","autoNames"],"readwrite");tx.objectStore("tileAssets").put({bookmarkId:idA,url:"https://example.com/",thumbnail:red,favicon:red});tx.objectStore("tileAssets").put({bookmarkId:idB,url:"https://example.com/",thumbnail:blue});tx.objectStore("assets").put({key:"background",blob:blue});tx.objectStore("autoNames").put({bookmarkId:idA,url:"https://example.com/",token:"local-only"});tx.oncomplete=resolve;tx.onerror=reject;});await api.storage.local.set({rootFolderId:source});',
   );
@@ -268,7 +280,21 @@ async function check(name, { exec, until, key, resize, shot }) {
   await selectSections(exec, ['Изображения закладок']);
   await resize(320, 800);
   await shot(name + '-export-images-320');
-  await exec('backupDownload=null;');
+  await exec('window.backupDownload=null;');
+  assert.equal(await exec('return window.backupDownload;'), null);
+  // Simulate a cache that became unreadable after the preview was prepared.
+  await exec(
+    'window.readBlob=Blob.prototype.arrayBuffer;Blob.prototype.arrayBuffer=async()=>new ArrayBuffer(0);',
+  );
+  try {
+    await dataClick(exec, 'Экспортировать');
+    await until(
+      'return document.querySelector(".data-management").textContent.includes("Нет данных для экспорта");',
+    );
+    assert.equal(await exec('return window.backupDownload;'), null);
+  } finally {
+    await exec('Blob.prototype.arrayBuffer=readBlob;');
+  }
   await dataClick(exec, 'Экспортировать');
   await until(
     'return !!backupDownload&&document.querySelector(".data-management [role=status]")?.textContent.includes("запущено");',
@@ -345,7 +371,7 @@ async function check(name, { exec, until, key, resize, shot }) {
   await reopenData(exec, until);
   await openExport(exec, until);
   await selectSections(exec, ['Настройки']);
-  await exec('backupDownload=null;');
+  await exec('window.backupDownload=null;');
   await dataClick(exec, 'Экспортировать');
   await until(
     'return !!backupDownload&&document.querySelector(".data-management [role=status]")?.textContent.includes("запущено");',

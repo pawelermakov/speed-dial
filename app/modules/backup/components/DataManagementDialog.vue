@@ -133,7 +133,11 @@ defineExpose({
         <fieldset class="backup-options export-summary" :disabled="busy">
           <legend class="sr-only">{{ $t('backup.export.preview.selection_label') }}</legend>
           <label v-for="option in options" :key="option.key" class="backup-option"
-            ><input v-model="selection[option.key]" type="checkbox" /><span
+            ><input
+              v-model="selection[option.key]"
+              type="checkbox"
+              :disabled="!available[option.key]"
+            /><span
               >{{ option.label
               }}<span v-if="option.key === 'bookmarks'" class="backup-detail"
                 >{{ $t('backup.preview.bookmarks') }} {{ counts.bookmarks }}

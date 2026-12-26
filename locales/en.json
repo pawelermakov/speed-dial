@@ -10,6 +10,7 @@
   "backup.export.action": "Export",
   "backup.export.description": "Download bookmarks, settings and images",
   "backup.export.errors.entry_limit": "More than 10,000 entries.",
+  "backup.export.errors.no_data": "There is no data to export. Select another section.",
   "backup.export.errors.total_image_size": "Images exceed 24 MB. The backup is too large.",
   "backup.export.preview.selection_label": "Export contents",
   "backup.export.preview.title": "The following will be exported:",

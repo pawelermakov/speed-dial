@@ -10,6 +10,7 @@
   "backup.export.action": "Exportar",
   "backup.export.description": "Descargar marcadores, ajustes e imágenes",
   "backup.export.errors.entry_limit": "Más de 10 000 entradas.",
+  "backup.export.errors.no_data": "No hay datos para exportar. Selecciona otra sección.",
   "backup.export.errors.total_image_size": "Las imágenes superan los 24 MB. La copia de seguridad es demasiado grande.",
   "backup.export.preview.selection_label": "Contenido de la exportación",
   "backup.export.preview.title": "Se exportará lo siguiente:",

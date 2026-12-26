@@ -10,6 +10,7 @@
   "backup.export.action": "Экспортировать",
   "backup.export.description": "Скачать закладки, настройки и изображения",
   "backup.export.errors.entry_limit": "Больше 10000 записей.",
+  "backup.export.errors.no_data": "Нет данных для экспорта. Выберите другой раздел.",
   "backup.export.errors.total_image_size": "Изображения занимают больше 24 МБ. Резервная копия слишком велика.",
   "backup.export.preview.selection_label": "Состав экспорта",
   "backup.export.preview.title": "Будет экспортировано:",

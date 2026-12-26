@@ -119,7 +119,7 @@ export function useBackupDialog(
   ] as const;
   const available = computed<BackupSelection>(() =>
     stage.value === 'export'
-      ? { ...allBackupSections }
+      ? { ...allBackupSections, images: rows.value.some((row) => row.thumbnail || row.favicon) }
       : {
           bookmarks: data.value?.bookmarks !== false,
           images: rows.value.some((row) => row.thumbnail || row.favicon),
@@ -146,8 +146,8 @@ export function useBackupDialog(
     status.value = '';
     try {
       prepared.value = await props.prepareExport();
-      selection.value = { ...allBackupSections };
       stage.value = 'export';
+      selection.value = { ...available.value };
     } catch (cause) {
       error.value = errorMessage(cause);
     } finally {
@@ -207,8 +207,6 @@ export function useBackupDialog(
     status.value = message('backup.export.status.creating');
     try {
       const backup = await props.exportData({ ...selection.value }, prepared.value);
-      downloadExport(backup.text);
-      status.value = message('backup.export.status.complete_with_download');
       const exported = JSON.parse(backup.text),
         rows = exported.entries.flatMap(
           (row: { url?: string; children?: Array<{ thumbnail?: string; favicon?: string }> }) =>
@@ -225,6 +223,18 @@ export function useBackupDialog(
           0,
         ),
       };
+      // Serialization may have skipped the last damaged or unreadable image.
+      if (
+        !stats.images &&
+        !stats.bookmarks &&
+        !stats.folders &&
+        !exported.settings &&
+        !Object.hasOwn(exported, 'background')
+      )
+        throw new LocalizedError(
+          joinMessages([...backup.warnings, message('backup.export.errors.no_data')]),
+        );
+      downloadExport(backup.text);
       status.value = joinMessages([
         stats.bookmarks
           ? message('backup.export.result.bookmarks', { count: stats.bookmarks })

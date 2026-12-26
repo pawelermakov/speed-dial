@@ -1,9 +1,9 @@
 {
   "counts": [0, 1, 2, 5, 11, 21, 22, 25, 101, 111, 1.5, -1, 1000000],
-  "keyCount": 377,
+  "keyCount": 378,
   "hashes": {
-    "ru": "51c23658eec6747553530fdb0b930ed29b06c31adb17215ba1fa0bb227af11bc",
-    "en": "8dcaafc8769e4251e11a1a109d7f0984a814f5ede02d9ecfffd5d763009f69e3",
-    "es": "9c96876ae27bc9deb7c81fab67788071c6895666b22edf0b33faa5eb55a53896"
+    "ru": "e7c02eb93a93698da641e1e4a21bf5a7c59bad5d2fc0f4438b7873f8874f7eed",
+    "en": "be2e5173cf9b3bd69f10600f9e4e22edf493f0cbb6b1ed20d5ab3c26345be17a",
+    "es": "2f9bd740c45199a438c1d96d0c0dce1519a6bfab39c097d4b77610d52d4a0f7b"
   }
 }
