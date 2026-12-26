@@ -127,12 +127,29 @@ export class BackupService implements IBackupService {
     const report: ImportReport = { bookmarks: 0, folders: 0, images: 0, warnings: [] };
     const path = expectedPath ?? (target ? [target] : []);
     const pathIds = path.map((folder) => folder.id);
-    const checkDestination = async (child?: FolderIdentity) => {
+    const checkBookmark = (
+      node: BookmarkNode | undefined,
+      expected: Pick<BookmarkNode, 'parentId' | 'title' | 'url'>,
+    ) => {
+      if (
+        !node ||
+        !isBookmark(node) ||
+        node.unmodifiable ||
+        node.parentId !== expected.parentId ||
+        node.title !== expected.title ||
+        node.url !== expected.url
+      )
+        throw this.ports.error(message('backup.import.errors.bookmark_changed'));
+    };
+    const checkDestination = async (child?: FolderIdentity, bookmark?: BookmarkNode) => {
       // Validate the native branch shown in the preview, not a new baseline
       // taken after confirmation. Labels can coincide or change with locale.
       if (path.at(-1)?.id !== destination)
         throw this.ports.error(message('backup.import.errors.destination_unavailable'));
-      const nodes = await this.ports.source.nodes(child ? [...pathIds, child.id] : pathIds);
+      const ids = [...pathIds];
+      if (child) ids.push(child.id);
+      if (bookmark) ids.push(bookmark.id);
+      const nodes = await this.ports.source.nodes(ids);
       for (const expected of path) {
         const actual = nodes.get(expected.id);
         if (!actual || !matchesFolder(actual, expected))
@@ -145,6 +162,7 @@ export class BackupService implements IBackupService {
         if (actual.title !== child.title)
           throw this.ports.error(message('backup.import.errors.folder_changed'));
       }
+      if (bookmark) checkBookmark(nodes.get(bookmark.id), bookmark);
     };
     if (settings && expectedSettings) {
       const currentSettings = this.ports.validate((await this.ports.settings.getValue())?.value);
@@ -182,32 +200,8 @@ export class BackupService implements IBackupService {
         ? await this.ports.source.node(existing.id)
         : await this.ports.data.create({ parentId, title: row.title, url: row.url });
       if (!existing) report.bookmarks++;
-      if (
-        !isBookmark(node) ||
-        node.unmodifiable ||
-        node.parentId !== parentId ||
-        node.title !== row.title ||
-        node.url !== row.url
-      )
-        throw this.ports.error(message('backup.import.errors.bookmark_changed'));
-      for (const key of ['thumbnail', 'favicon'] as const)
-        if (includeImages && row[key]) {
-          await checkDestination(folder);
-          try {
-            await this.ports.cache(node.id, row.url, key, row[key], {
-              title: row.title,
-              parentId,
-            });
-            report.images++;
-          } catch {
-            report.warnings.push(
-              message('backup.import.warnings.image_save_failed', {
-                bookmark_name: row.title,
-                image_type: key,
-              }),
-            );
-          }
-        }
+      checkBookmark(node, { parentId, title: row.title, url: row.url });
+      // A retry reuses this bookmark and must never infer automatic naming for existing rows.
       if (row.autoName && !existing)
         try {
           await this.ports.data.saveAutoName({
@@ -219,6 +213,24 @@ export class BackupService implements IBackupService {
           report.warnings.push(
             message('backup.import.warnings.auto_name_save_failed', { item_name: row.title }),
           );
+        }
+      for (const key of ['thumbnail', 'favicon'] as const)
+        if (includeImages && row[key]) {
+          const validate = () => checkDestination(folder, node);
+          await validate();
+          try {
+            await this.ports.cache(node.id, row.url, key, row[key], validate);
+            report.images++;
+          } catch {
+            // A changed target interrupts the batch. An isolated cache failure is recoverable.
+            await validate();
+            report.warnings.push(
+              message('backup.import.warnings.image_save_failed', {
+                bookmark_name: row.title,
+                image_type: key,
+              }),
+            );
+          }
         }
     };
     try {

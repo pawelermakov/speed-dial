@@ -10,6 +10,7 @@ import {
   serializeExport,
 } from '../../modules/backup/adapters/json';
 import { MockBookmarks } from '../helpers/bookmarksMock';
+import { BookmarkAssetStore } from '../../modules/bookmarks/adapters/storage/assets';
 import type { RootPort } from '../../modules/bookmarks';
 import { folderTrail } from '../../modules/bookmarks/folders';
 import type { SettingsEnvelope, SettingsPort } from '../../modules/settings';
@@ -968,6 +969,123 @@ describe('full backup resources and explicit destination', () => {
       await api.update(folder.id, { title: 'Work' });
       expect(await restore()).toMatchObject({ bookmarks: 1, images: image ? 2 : 0 });
       expect((await api.getChildren(folder.id)).map((n) => n.title)).toEqual(['One', 'Two']);
+    },
+  );
+  it.each(['move', 'rename'])(
+    'keeps automatic naming across an interrupted image import and retry after a %s',
+    async (mode) => {
+      await setup();
+      const { source, actions } = fixture.bookmarks;
+      const target = source.rootId!;
+      const folder = await api.create({ parentId: target, title: 'Work' });
+      const path = folderTrail(await source.choices(), target);
+      const url = 'https://auto.invalid/';
+      const favicon = new Blob(['icon'], { type: 'image/png' });
+      const automatic = { title: 'auto.invalid', url, autoName: true as const, favicon };
+      const manual = await api.create({
+        parentId: folder.id,
+        title: 'manual.invalid',
+        url: 'https://manual.invalid/',
+      });
+      const restore = () =>
+        fixture.backup.importData(
+          {
+            entries: [
+              {
+                title: 'Work',
+                children: [automatic, { title: manual.title, url: manual.url!, autoName: true }],
+              },
+            ],
+          },
+          target,
+          undefined,
+          undefined,
+          undefined,
+          path,
+        );
+      const put = BookmarkAssetStore.prototype.put;
+      const hook = vi
+        .spyOn(BookmarkAssetStore.prototype, 'put')
+        .mockImplementationOnce(async function (this: BookmarkAssetStore, ...args) {
+          if (mode === 'move') await api.move(folder.id, { parentId: 'other' });
+          else await api.update(folder.id, { title: 'Archive' });
+          return put.call(this, ...args);
+        });
+      try {
+        expect(await restore()).toMatchObject({
+          bookmarks: 1,
+          images: 0,
+          error: { key: 'backup.import.errors.interrupted' },
+        });
+      } finally {
+        hook.mockRestore();
+      }
+      const id = (await api.getChildren(folder.id))[1]!.id;
+      const ticket = await actions.autoNameTicket(id);
+      expect(ticket).toMatchObject({ bookmarkId: id, url });
+      expect(await db.tileAssets.count()).toBe(0);
+      if (mode === 'move') await api.move(folder.id, { parentId: target });
+      else await api.update(folder.id, { title: 'Work' });
+      expect(await restore()).toMatchObject({ bookmarks: 0, images: 1, warnings: [] });
+      expect((await api.getChildren(folder.id)).map((n) => n.id)).toEqual([manual.id, id]);
+      expect(await actions.autoNameTicket(manual.id)).toBeUndefined();
+      expect(await actions.autoNameTicket(id)).toEqual(ticket);
+      expect(await (await db.tileAssets.get([id, url]))?.favicon?.text()).toBe('icon');
+      expect((await fixture.backup.exportData()).entries).toMatchObject([
+        { title: 'Work', children: [{ title: manual.title }, { url, autoName: true }] },
+      ]);
+      await actions.applyCapturedTitle(id, url, 'Captured name', ticket);
+      expect((await source.node(id)).title).toBe('Captured name');
+    },
+  );
+  it.each(['move', 'rename', 'sibling'])(
+    'rechecks the whole path at image commit after a %s',
+    async (mode) => {
+      await setup();
+      const target = fixture.bookmarks.source.rootId!;
+      const folder = await api.create({ parentId: target, title: 'Work' });
+      const sibling = await api.create({ parentId: target, title: 'Sibling' });
+      const row = { title: 'Icon A', url: 'https://icon.invalid/' };
+      const { id } = await api.create({ ...row, parentId: folder.id });
+      const old = new Blob(['old'], { type: 'image/png' });
+      const favicon = new Blob(['new'], { type: 'image/png' });
+      await db.tileAssets.put({ bookmarkId: id, url: row.url, favicon: old });
+      const path = folderTrail(await fixture.bookmarks.source.choices(), target);
+      const put = BookmarkAssetStore.prototype.put;
+      const hook = vi
+        .spyOn(BookmarkAssetStore.prototype, 'put')
+        .mockImplementationOnce(async function (
+          this: BookmarkAssetStore,
+          key,
+          url,
+          resource,
+          blob,
+          commit,
+        ) {
+          return put.call(this, key, url, resource, blob, async (write) => {
+            if (mode === 'move') await api.move(folder.id, { parentId: 'other' });
+            else await api.update(mode === 'rename' ? target : sibling.id, { title: 'Changed' });
+            return commit!(write);
+          });
+        });
+      try {
+        const result = fixture.backup.importData(
+          { bookmarks: false, entries: [{ title: 'Work', children: [{ ...row, favicon }] }] },
+          target,
+          undefined,
+          undefined,
+          undefined,
+          path,
+        );
+        if (mode === 'sibling')
+          await expect(result).resolves.toMatchObject({ images: 1, warnings: [] });
+        else await expect(result).rejects.toThrowLocalized('Папка');
+        const saved = await db.tileAssets.get([id, row.url]);
+        expect(await saved?.favicon?.text()).toBe(mode === 'sibling' ? 'new' : 'old');
+        expect(saved?.faviconRequest).toBeUndefined();
+      } finally {
+        hook.mockRestore();
+      }
     },
   );
   it('reads a deep destination in one batch per check and matches by ID', async () => {

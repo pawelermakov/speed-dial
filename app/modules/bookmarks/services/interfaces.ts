@@ -143,7 +143,7 @@ export interface IBookmarkActions {
     url: string,
     resource: 'thumbnail' | 'favicon',
     blob: Blob,
-    expected?: { title: string; parentId?: string },
+    validateBeforeWrite: () => Promise<void>,
   ): Promise<void>;
   remove(expected: BookmarkNode): Promise<void>;
   reorder(ids: string[], expected?: string[], parentId?: string | null): Promise<void>;

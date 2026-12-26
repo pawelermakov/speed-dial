@@ -17,7 +17,7 @@ export interface BackupPorts {
     url: string,
     resource: 'favicon' | 'thumbnail',
     blob: Blob,
-    expected?: { title: string; parentId?: string },
+    validateBeforeWrite: () => Promise<void>,
   ): Promise<void>;
   data: BookmarksDataPort;
   settings: Pick<ISettingsService, 'getValue' | 'saveSettings' | 'sync'>;

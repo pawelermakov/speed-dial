@@ -215,10 +215,18 @@ export class BookmarkActions implements IBookmarkActions {
     );
 
   // Import already holds the data lock for the entire restore.
-  restoreAsset: IBookmarkActions['restoreAsset'] = async (id, url, resource, blob, expected) => {
-    const saved = await this.ports.assets.put(id, url, resource, blob, (write) =>
-      this.commitAsset(id, url, expected, write),
-    );
+  restoreAsset: IBookmarkActions['restoreAsset'] = async (
+    id,
+    url,
+    resource,
+    blob,
+    validateBeforeWrite,
+  ) => {
+    const saved = await this.ports.assets.put(id, url, resource, blob, async (write) => {
+      // Decoding may have yielded to a native edit of the bookmark or any ancestor.
+      await validateBeforeWrite();
+      return write();
+    });
     if (!saved)
       throw this.ports.presentation.error(message('bookmarks.errors.changed_before_saving_image'));
   };
