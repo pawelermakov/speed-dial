@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { t } from '../../helpers/i18n';
+import { createTranslationContext } from '../../../common/i18n';
 import {
+  childFolderLabels,
   folderChoices as choices,
   folderOptionLabels,
   defaultFolderId,
@@ -9,6 +11,28 @@ import type { BookmarkNode } from '../../../modules/bookmarks/entities/models';
 const folderChoices = (tree: BookmarkNode[]) => choices(tree, t);
 
 describe('bookmark source folders', () => {
+  it.each([
+    ['ru', 'Team (папка)'],
+    ['en', 'Team (folder)'],
+    ['es', 'Team (carpeta)'],
+  ] as const)('keeps root aliases distinct from literal names in %s', (language, alias) => {
+    const translations = createTranslationContext({ language, mirror: false });
+    try {
+      const children = [' Team ', alias, 'Team / Team', alias + ' (2)'].map((title, i) => ({
+        id: String(i),
+        title,
+      }));
+      const labels = childFolderLabels('Team', children, translations.t);
+      expect(labels.map(({ node, label }) => [node.id, label])).toEqual([
+        ['0', alias],
+        ['1', alias + ' (3)'],
+        ['2', 'Team / Team'],
+        ['3', alias + ' (2)'],
+      ]);
+    } finally {
+      translations.dispose();
+    }
+  });
   it('excludes Firefox separators from folder choices', () => {
     expect(
       folderChoices([

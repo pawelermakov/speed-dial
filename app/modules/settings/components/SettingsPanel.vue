@@ -159,7 +159,7 @@ defineExpose({ flush });
               <select
                 id="bookmark-folder"
                 :value="selectedFolder"
-                :title="selectedChoice?.path"
+                :title="selectedChoice?.label"
                 class="ui-control w-full min-w-0 max-w-full p-2 text-base truncate"
                 :disabled="busy || folderLoading || !!folderError"
                 @change="folderChanged"
@@ -175,9 +175,9 @@ defineExpose({ flush });
                   v-for="choice in folders"
                   :key="choice.id"
                   :value="choice.id"
-                  :title="choice.path"
+                  :title="choice.label"
                 >
-                  {{ choice.path }}
+                  {{ choice.label }}
                 </option></select
               ><SelectChevron />
             </div>

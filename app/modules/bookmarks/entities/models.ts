@@ -15,6 +15,7 @@ export interface Bookmark {
 export interface Folder {
   id: string;
   title: string;
+  nativeTitle?: string;
   index: number;
   virtual?: boolean;
 }

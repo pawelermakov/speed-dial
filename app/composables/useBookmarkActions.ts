@@ -12,12 +12,14 @@ import type {
   PartialBookmarkEdit,
 } from '../modules/bookmarks';
 import { normalizeUrl } from '../common/helpers/url';
-import { folderOptionLabels, matchesFolder } from '../modules/bookmarks/folders';
+import { childFolderLabels, matchesFolder } from '../modules/bookmarks/folders';
+import type { Translator } from '../common/i18n';
 import type { DialState } from './screenTypes';
 import type { Ref } from 'vue';
 
 export function useBookmarkActions({
   editorVersion = ref(0),
+  translate,
   source,
   bookmarkActions,
   loadCapture,
@@ -31,6 +33,7 @@ export function useBookmarkActions({
   searching,
 }: Pick<DialState, 'snapshot' | 'notice' | 'run' | 'refresh' | 'announce' | 'revision'> & {
   editorVersion?: Ref<number>;
+  translate: Translator;
   source: Pick<IBookmarksSource, 'rootNode' | 'choices' | 'bookmark' | 'parent'>;
   bookmarkActions: Pick<IBookmarkActions, 'add' | 'edit' | 'reorder'>;
   loadCapture(): Promise<IBookmarkCaptureService>;
@@ -49,17 +52,18 @@ export function useBookmarkActions({
     const choices = await source.choices();
     const current = choices.find((row) => row.id === root.id);
     const rootTitle = current?.title ?? root.title;
-    return folderOptionLabels([
-      { id: root.id, path: rootTitle, index: -1, native: current?.native ?? root },
-      ...choices
-        .filter((row) => row.native.parentId === root.id)
-        .map((row, index) => ({
-          id: row.id,
-          native: row.native,
-          index,
-          path: row.title === rootTitle ? rootTitle + ' / ' + row.title : row.title,
-        })),
-    ]).map(({ id, label, index, native }) => ({ id, title: label, index, native }));
+    const children = choices
+      .filter((row) => row.native.parentId === root.id)
+      .map((row) => row.native);
+    return [
+      { id: root.id, title: rootTitle, index: -1, native: current?.native ?? root },
+      ...childFolderLabels(rootTitle, children, translate).map(({ node, label }, index) => ({
+        id: node.id,
+        title: label,
+        index,
+        native: node,
+      })),
+    ];
   }
   async function refreshDestinations(reason: MessageText) {
     folderError.value = reason;

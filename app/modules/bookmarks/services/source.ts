@@ -3,7 +3,13 @@ import { message } from '../../../common/i18n/messages';
 import type { MessageText } from '../../../common/i18n/contracts';
 import type { Bookmark, BookmarkNode, FolderChoice, BookmarksView } from '../entities/models';
 import type { AssetsPort, BookmarksPort, RootPort, BookmarkPresentation } from './interfaces';
-import { isBookmark, isFolder, folderChoices, defaultFolderId } from '../helpers/folders';
+import {
+  isBookmark,
+  isFolder,
+  folderChoices,
+  defaultFolderId,
+  childFolderLabels,
+} from '../helpers/folders';
 export class BookmarksSource implements IBookmarksSource {
   rootId: string | null = null;
   activeId: string | null = null;
@@ -164,16 +170,13 @@ export class BookmarksSource implements IBookmarksSource {
         const children = await this.bookmarks.getChildren(rootId);
         const childFolders = children.filter((node) => isFolder(node) && !node.unmodifiable);
         const rootTitle = choices.find((choice) => choice.id === rootId)!.title;
+        const labels = childFolderLabels(rootTitle, childFolders, this.presentation.translate);
         folders = [
           { id: rootId, title: rootTitle, index: -1, virtual: true },
-          ...childFolders.map((node) => ({
+          ...labels.map(({ node, label }) => ({
             id: node.id,
-            title:
-              node.title === rootTitle
-                ? this.presentation.translate('folders.display.duplicate_root_name', {
-                    folder_name: rootTitle,
-                  })
-                : node.title,
+            title: label,
+            nativeTitle: node.title,
             index: node.index ?? 0,
           })),
         ];

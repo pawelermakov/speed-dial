@@ -274,6 +274,44 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   await exec(`window.targets=[];
     for(const title of ['Work','  Work  ','Work (2)','','Без названия'])
       targets.push((await api.bookmarks.create({parentId:parityRoot,title})).id);`);
+  await until('return document.querySelectorAll(".folder-tab").length===7;');
+  const buttons = await exec(`return targets.map(id=>{
+    const e=[...document.querySelectorAll('.folder-tab')].find(item=>item.dataset.folderId===id);
+    return [e.innerText.trim(),e.title];
+  })`);
+  assert.deepEqual(
+    buttons,
+    ['Work', 'Work (3)', 'Work (2)', 'Без названия', 'Без названия (2)'].map((s) => [s, s]),
+  );
+  const unnamed = '.folder-tab[data-folder-id="' + (await exec('return targets[3];')) + '"]';
+  await menuDelete(unnamed, 'Удалить папку');
+  assert.equal(
+    await exec(
+      'return document.querySelector(".confirmation-dialog").textContent.includes("«Без названия»");',
+    ),
+    true,
+  );
+  await key('Escape');
+  await close();
+  await menuAction(unnamed, 'Изменить папку');
+  await until('return document.querySelector("#folder-name")?.value==="";');
+  await key('Escape');
+  await until('return !document.querySelector("dialog");');
+  await exec('document.querySelector(".settings-trigger").click();');
+  await until(
+    'return targets.every(id=>[...document.querySelectorAll("#bookmark-folder option")].some(o=>o.value===id));',
+  );
+  assert.deepEqual(
+    await exec(`const options=[...document.querySelector("#bookmark-folder").options];
+      return targets.map(id=>{const o=options.find(row=>row.value===id);
+        return [o.label.split(" / ").at(-1),o.title===o.label]});`),
+    ['Work', 'Work (3)', 'Work (2)', 'Без названия', 'Без названия (2)'].map((label) => [
+      label,
+      true,
+    ]),
+  );
+  await key('Escape');
+  await until('return !document.querySelector("#bookmark-folder");');
   await menuAction('.bookmark', 'Изменить закладку');
   await until('return document.querySelectorAll("#bookmark-folder option").length===8;');
   assert.deepEqual(
@@ -308,6 +346,32 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
     ),
     true,
   );
+  // A generated label can also be the literal name of a different sibling.
+  await exec(`for (const title of ['Confirmation test (папка)', 'Confirmation test / Confirmation test'])
+    await api.bookmarks.create({parentId:parityRoot,title});`);
+  await until(
+    'return document.querySelectorAll(".folder-tab").length===9 && document.querySelectorAll(".bookmark").length===1;',
+  );
+  const tabs = await exec(
+    `return [...document.querySelectorAll('.folder-tab')].map(e=>[e.dataset.folderId,e.title]);`,
+  );
+  await menuAction('.bookmark', 'Изменить закладку');
+  await until('return document.querySelectorAll("#bookmark-folder option").length===10;');
+  assert.deepEqual(
+    await exec(
+      'return [...document.querySelector("#bookmark-folder").options].slice(1).map(o=>[o.value,o.label]);',
+    ),
+    tabs,
+  );
+  await exec(
+    `const select=document.querySelector('#bookmark-folder');
+    select.value=[...select.options].find(o=>o.label===arguments[0]).value;
+    select.dispatchEvent(new Event('change',{bubbles:true}));`,
+    tabs[0][1],
+  );
+  await exec('document.querySelector("#bookmark-title").form.requestSubmit();');
+  await until('return !document.querySelector("dialog");');
+  assert.equal(await exec('return (await api.bookmarks.get(editIds[1]))[0].parentId;'), tabs[0][0]);
   assert.deepEqual(await exec('return errors;'), []);
   caseDone('confirmation-actions-and-artifacts');
   console.log(

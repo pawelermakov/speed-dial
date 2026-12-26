@@ -6,6 +6,7 @@ import { reactive, ref, onMounted, onUnmounted, computed, watch, nextTick } from
 import { useSettingsServices } from '../context';
 import type { Settings } from '../entities/models';
 import type { FolderChoice } from '../../bookmarks';
+import { folderOptionLabels } from '../../bookmarks/folders';
 import { validateSettings } from '../helpers/validation';
 import { readImage } from '../../../common/ui/images';
 import type { SyncState } from '../entities/sync';
@@ -173,10 +174,11 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
     emit('manage');
   }
 
-  const folders = ref<FolderChoice[]>([]),
+  const choices = ref<FolderChoice[]>([]),
     folderLoading = ref(true),
     folderError = ref<MessageText>(''),
     selectedFolder = ref(props.rootId ?? '');
+  const folders = computed(() => folderOptionLabels(choices.value));
   const selectedChoice = computed(() =>
     folders.value.find((row) => row.id === selectedFolder.value),
   );
@@ -192,7 +194,7 @@ export function useSettingsForm(props: SettingsFormProps, emit: SettingsFormEmit
     try {
       const next = await source.choices();
       if (!disposed && current === folderGeneration) {
-        folders.value = next;
+        choices.value = next;
         folderError.value = '';
       }
     } catch (cause) {

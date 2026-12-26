@@ -654,6 +654,39 @@ describe('browser bookmarks source', () => {
     await api.removeTree(selected!);
     expect((await fixture.snapshots.load()).activeId).toBe(fixture.bookmarks.source.rootId);
   });
+  it('distinguishes unnamed and duplicate folder buttons without changing native titles', async () => {
+    await setup();
+    const parentId = fixture.bookmarks.source.rootId!;
+    const titles = [
+      '',
+      '   ',
+      'Без названия',
+      'Work',
+      '  Work  ',
+      'Work (2)',
+      ' Speed  Dial ',
+      'Speed Dial (папка)',
+    ];
+    for (const title of titles) await api.create({ parentId, title });
+    const snapshot = await fixture.snapshots.load();
+    expect(snapshot.folders.map((row) => row.title)).toEqual([
+      'Speed Dial',
+      'Без названия',
+      'Без названия (2)',
+      'Без названия (3)',
+      'Work',
+      'Work (3)',
+      'Work (2)',
+      'Speed Dial (папка)',
+      'Speed Dial (папка) (2)',
+    ]);
+    expect((await api.getChildren(parentId)).map((node) => node.title)).toEqual(titles);
+    await api.update(parentId, { title: 'Work (3)' });
+    const labels = (await fixture.snapshots.load()).folders.map((row) => row.title);
+    expect(labels[0]).toBe('Work (3)');
+    expect(labels).toContain('Work (4)');
+    expect(new Set(labels).size).toBe(labels.length);
+  });
   it('preserves folder slots during bookmark sorting and bookmark slots during folder sorting', async () => {
     await setup();
     const a = await add();

@@ -17,6 +17,27 @@ export const firefoxTypes: Record<string, string> = {
   unfiled_____: 'other',
   mobile______: 'mobile',
 };
+function folderDisplayName(name: string, translate: BookmarkPresentation['translate']) {
+  return name.trim().replace(/\s+/g, ' ') || translate('folders.display.unnamed');
+}
+// Tabs and bookmark destinations must resolve collisions in the same order.
+export function childFolderLabels(
+  rootTitle: string,
+  children: BookmarkNode[],
+  translate: BookmarkPresentation['translate'],
+) {
+  return folderOptionLabels(
+    children.map((node) => {
+      const title = folderDisplayName(node.title, translate);
+      const path =
+        title === rootTitle
+          ? translate('folders.display.duplicate_root_name', { folder_name: rootTitle })
+          : title;
+      return { node, path };
+    }),
+    [rootTitle],
+  );
+}
 export function folderChoices(
   tree: BookmarkNode[],
   translate: BookmarkPresentation['translate'],
@@ -53,7 +74,7 @@ export function folderChoices(
         (folderType === 'menu' ? translate('folders.system.menu') : node.title))
       : node.title;
     // Native option labels collapse whitespace. Disambiguate what users see.
-    const title = name.trim().replace(/\s+/g, ' ') || translate('folders.display.unnamed');
+    const title = folderDisplayName(name, translate);
     const location =
       standard && node.syncing !== undefined
         ? node.syncing
@@ -108,9 +129,10 @@ export function defaultFolderId(choices: FolderChoice[]): string | null {
 // Display labels only: native folder names and IDs remain unchanged.
 export function folderOptionLabels<T extends { path: string }>(
   choices: T[],
+  reserved: string[] = [],
 ): Array<T & { label: string }> {
   const names = new Set(choices.map((row) => row.path)),
-    used = new Set<string>();
+    used = new Set(reserved);
   return choices.map((row) => {
     let label = row.path,
       index = 2;

@@ -112,11 +112,16 @@ export function useFolderActions({
     }
     if (name === 'delete') {
       const request = editorVersion.value;
+      const selected = snapshot.value.folders.find((row) => row.id === id);
       const folder = await bookmarkActions.folderForRemoval(id);
       if (request !== editorVersion.value) return;
+      if (!selected || selected.nativeTitle !== folder.title) {
+        notice.value = message('folders.errors.changed_in_another_window');
+        return;
+      }
       askConfirmation(
         message('folders.delete.title'),
-        message('folders.delete.description', { folder_name: folder.title }),
+        message('folders.delete.description', { folder_name: selected.title }),
         () => run(() => bookmarkActions.removeFolder(folder)),
       );
     }
