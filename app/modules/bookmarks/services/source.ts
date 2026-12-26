@@ -32,6 +32,9 @@ export class BookmarksSource implements IBookmarksSource {
     if (!node) throw this.presentation.error(message('bookmarks.errors.item_missing'));
     return node;
   }
+  async nodes(ids: string[]) {
+    return new Map((await this.bookmarks.get(ids)).map((node) => [node.id, node]));
+  }
   async folder(id: string) {
     const choices = await this.choices();
     if (!choices.some((choice) => choice.id === id))

@@ -12,7 +12,7 @@ import type {
 } from '../entities/models';
 
 export interface BookmarksPort {
-  get(id: string): Promise<BookmarkNode[]>;
+  get(id: string | string[]): Promise<BookmarkNode[]>;
   getTree(): Promise<BookmarkNode[]>;
   getSubTree(id: string): Promise<BookmarkNode[]>;
   getChildren(id: string): Promise<BookmarkNode[]>;
@@ -103,6 +103,7 @@ export interface CaptureCompletion {
 }
 
 export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort {
+  nodes(ids: string[]): Promise<Map<string, BookmarkNode>>;
   watchRoot(callback: (id: string | null) => void | Promise<void>): () => void;
   clearSourceNotice(): void;
   selectFolder(id: string): void;

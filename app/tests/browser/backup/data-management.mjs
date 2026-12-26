@@ -131,6 +131,76 @@ async function check(name, { exec, until, key, resize, shot }) {
   );
   await chooseBackup(exec, backup, 'complete-backup.json');
   await until('return !!document.querySelector("#import-destination");');
+  await exec(`const select=document.querySelector("#import-destination");
+    select.value=destination;select.dispatchEvent(new Event("change",{bubbles:true}));
+    await api.bookmarks.update(destination,{title:'Moved after preview'});`);
+  await dataClick(exec, 'Импортировать');
+  await until(
+    'return document.querySelector(".data-management [role=alert]")?.textContent.includes("Папка изменена");',
+  );
+  assert.equal(await exec('return (await api.bookmarks.getChildren(destination)).length;'), 0);
+  await until(
+    'return document.querySelector("#import-destination").selectedOptions[0]?.textContent.includes("Moved after preview");',
+  );
+  await dataClick(exec, 'Назад');
+  await exec('await api.bookmarks.update(destination,{title:"Restore here"});');
+  // The same label can refer to different parents. Also change the folder
+  // after the confirmation read has taken its snapshot.
+  await exec(
+    'window.home=(await api.bookmarks.create({parentId:duplicateFolders[0].id,title:"Home"})).id;',
+  );
+  const simple = { version: 3, entries: [{ title: 'Test entry', url: 'https://audit.invalid/' }] };
+  for (const duringRead of [false, true]) {
+    await chooseBackup(exec, simple);
+    await until('return !!document.querySelector("#import-destination");');
+    await exec(
+      `const e=document.querySelector("#import-destination");
+      e.value=home;e.dispatchEvent(new Event("change",{bubbles:true}));
+      if(!arguments[0]) await api.bookmarks.move(home,{parentId:duplicateFolders[1].id});
+      else {
+        const get=api.bookmarks.getTree.bind(api.bookmarks);
+        api.bookmarks.getTree=async()=>{
+          api.bookmarks.getTree=get;
+          const snapshot=await get();
+          await api.bookmarks.update(home,{title:"Moved during read"});
+          return snapshot;
+        };
+      }`,
+      duringRead,
+    );
+    await dataClick(exec, 'Импортировать');
+    await until(
+      'return document.querySelector(".data-management [role=alert]")?.textContent.includes("Папка изменена");',
+    );
+    assert.deepEqual(await exec('return api.bookmarks.getChildren(home);'), []);
+    await dataClick(exec, 'Назад');
+  }
+  await chooseBackup(exec, simple);
+  await until('return !!document.querySelector("#import-destination");');
+  await exec(`const e=document.querySelector("#import-destination");
+    e.value=home;e.dispatchEvent(new Event("change",{bubbles:true}));
+    await api.bookmarks.removeTree(home);
+    window.retryButton=()=>[...document.querySelectorAll(".data-management button")].find(b=>b.textContent.trim()==="Импортировать");`);
+  await dataClick(exec, 'Импортировать');
+  await until(
+    'return !!document.querySelector(".data-management [role=alert]")&&!document.querySelector("#import-destination").disabled;',
+  );
+  assert.equal(await exec('return document.querySelector("#import-destination").value;'), '');
+  assert.equal(await exec('return retryButton().disabled;'), true);
+  await exec(
+    'retryButton().click();const e=document.querySelector("#import-destination");e.value=destination;e.dispatchEvent(new Event("change",{bubbles:true}));',
+  );
+  await until('return !retryButton().disabled;');
+  await dataClick(exec, 'Импортировать');
+  await until('return !!document.querySelector(".result-stats");');
+  assert.deepEqual(
+    await exec('return (await api.bookmarks.getChildren(destination)).map(n=>n.title);'),
+    ['Test entry'],
+  );
+  await exec('await api.bookmarks.remove((await api.bookmarks.getChildren(destination))[0].id);');
+  await reopenData(exec, until);
+  await chooseBackup(exec, backup, 'complete-backup.json');
+  await until('return !!document.querySelector("#import-destination");');
   assert.equal(
     await exec('return document.querySelector(".data-management h3").textContent.trim();'),
     'Будет импортировано:',

@@ -229,6 +229,9 @@ defineExpose({
         }}</label>
         <div v-if="needsDestination" class="ui-select">
           <select id="import-destination" v-model="destination" :disabled="busy" :class="ui.input">
+            <option v-if="!destination" disabled value="">
+              {{ $t('folders.errors.none_selected') }}
+            </option>
             <option v-for="row in folderLabels" :key="row.id" :value="row.id">
               {{ row.label }}
             </option></select

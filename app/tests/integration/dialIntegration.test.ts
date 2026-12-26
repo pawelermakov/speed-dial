@@ -11,6 +11,7 @@ import {
 } from '../../modules/backup/adapters/json';
 import { MockBookmarks } from '../helpers/bookmarksMock';
 import type { RootPort } from '../../modules/bookmarks';
+import { folderTrail } from '../../modules/bookmarks/folders';
 import type { SettingsEnvelope, SettingsPort } from '../../modules/settings';
 import { defaults } from '../../modules/settings';
 let settingsPort: SettingsPort, rootPort: RootPort;
@@ -819,6 +820,119 @@ describe('browser bookmarks source', () => {
 });
 
 describe('full backup resources and explicit destination', () => {
+  it.each([false, true])(
+    'checks the nested folder before another write (image=%s)',
+    async (image) => {
+      await setup();
+      const target = fixture.bookmarks.source.rootId!;
+      const folder = await api.create({ parentId: target, title: 'Work' });
+      const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+      const create = api.create.bind(api);
+      vi.spyOn(api, 'create').mockImplementationOnce(async (input) => {
+        const item = await create(input);
+        await api.update(folder.id, { title: 'Renamed' });
+        return item;
+      });
+      const children = ['One', 'Two'].map((title) => ({
+        title,
+        url: 'https://import.invalid/',
+        ...(image ? { thumbnail: new Blob(['test'], { type: 'image/png' }) } : {}),
+      }));
+      const restore = () =>
+        fixture.backup.importData(
+          { entries: [{ title: 'Work', children }] },
+          target,
+          undefined,
+          undefined,
+          undefined,
+          trail,
+        );
+      expect(await restore()).toMatchObject({
+        bookmarks: 1,
+        images: 0,
+        error: { key: 'backup.import.errors.interrupted' },
+      });
+      expect((await api.getChildren(folder.id)).map((n) => n.title)).toEqual(['One']);
+      expect(await db.tileAssets.count()).toBe(0);
+      await api.update(folder.id, { title: 'Work' });
+      expect(await restore()).toMatchObject({ bookmarks: 1, images: image ? 2 : 0 });
+      expect((await api.getChildren(folder.id)).map((n) => n.title)).toEqual(['One', 'Two']);
+    },
+  );
+  it('reads a deep destination in one batch per check and matches by ID', async () => {
+    await setup();
+    let target = fixture.bookmarks.source.rootId!;
+    for (let i = 0; i < 12; i++)
+      target = (await api.create({ parentId: target, title: String(i) })).id;
+    const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+    const get = api.get.bind(api);
+    const reads = vi
+      .spyOn(api, 'get')
+      .mockImplementation(async (ids) => (await get(ids)).reverse());
+    const entries = ['One', 'Two'].map((title) => ({ title, url: 'https://import.invalid/' }));
+    const restore = () =>
+      fixture.backup.importData({ entries }, target, undefined, undefined, undefined, trail);
+    expect(await restore()).toMatchObject({ bookmarks: 2 });
+    const ids = trail.map((row) => row.id);
+    expect(reads.mock.calls.filter(([id]) => Array.isArray(id))).toEqual([[ids], [ids], [ids]]);
+    reads.mockImplementation(async (id) =>
+      Array.isArray(id) ? (await get(id)).slice(1) : get(id),
+    );
+    await expect(restore()).rejects.toThrowLocalized('Папка изменена');
+  });
+  it('checks native ancestors while ignoring translated labels and unrelated siblings', async () => {
+    await setup();
+    const parent = fixture.bookmarks.source.rootId!;
+    const target = await api.create({ parentId: parent, title: 'Target' });
+    const sibling = await api.create({ parentId: 'other', title: 'Sibling' });
+    const choices = await fixture.bookmarks.source.choices();
+    const trail = folderTrail(
+      choices.map((row) => ({ ...row, path: 'Translated' })),
+      target.id,
+    );
+    const restore = () =>
+      fixture.backup.importData(
+        { entries: [{ title: 'Imported', url: 'https://import.invalid/' }] },
+        target.id,
+        undefined,
+        undefined,
+        undefined,
+        trail,
+      );
+    await api.update(parent, { title: 'Changed' });
+    await expect(restore()).rejects.toThrowLocalized('Папка изменена');
+    expect(await api.getChildren(target.id)).toEqual([]);
+    await api.update(parent, { title: 'Speed Dial' });
+    await api.update(sibling.id, { title: 'Unrelated' });
+    expect(await restore()).toMatchObject({ bookmarks: 1 });
+  });
+  it('stops before the next import write if a destination changes mid-batch', async () => {
+    await setup();
+    const target = fixture.bookmarks.source.rootId!;
+    const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+    const create = api.create.bind(api);
+    vi.spyOn(api, 'create').mockImplementationOnce(async (input) => {
+      const item = await create(input);
+      await api.update(target, { title: 'Changed' });
+      return item;
+    });
+    const data = {
+      entries: ['One', 'Two'].map((title) => ({ title, url: 'https://import.invalid/' })),
+    };
+    const result = await fixture.backup.importData(
+      data,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      trail,
+    );
+    expect(result).toMatchObject({
+      bookmarks: 1,
+      error: { key: 'backup.import.errors.interrupted' },
+    });
+    expect((await api.getChildren(target)).map((node) => node.title)).toEqual(['One']);
+  });
   it('restores a mixed native backup in order and safely skips excluded source entries', async () => {
     await setup();
     const parentId = fixture.bookmarks.source.rootId!;

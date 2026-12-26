@@ -13,10 +13,12 @@ export class MockBookmarks implements BookmarksPort {
       index: 0,
     });
   }
-  async get(id: string) {
-    const node = this.nodes.get(id);
-    if (!node) throw new Error('Missing node');
-    return [{ ...node }];
+  async get(id: string | string[]) {
+    return (Array.isArray(id) ? id : [id]).map((key) => {
+      const node = this.nodes.get(key);
+      if (!node) throw new Error('Missing node');
+      return { ...node };
+    });
   }
   async getChildren(id: string) {
     await this.get(id);

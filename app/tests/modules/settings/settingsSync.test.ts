@@ -1169,6 +1169,7 @@ function backupFixture(f: ReturnType<typeof fixture>, create: BookmarksDataPort[
       rootNode: async () => folder,
       folder: async () => folder,
       node: async () => folder,
+      nodes: async () => new Map([[folder.id, folder]]),
     },
     cache: async () => {},
     data: {

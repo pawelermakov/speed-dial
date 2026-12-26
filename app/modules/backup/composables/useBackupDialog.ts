@@ -4,10 +4,10 @@ import { LocalizedError, errorMessage } from '../../../common/i18n/errors';
 import { type MessageText } from '../../../common/i18n/contracts';
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue';
 
-import { folderOptionLabels } from '../../bookmarks/folders';
+import { folderOptionLabels, folderTrail } from '../../bookmarks/folders';
 
 import { allBackupSections, type BackupSelection } from '../entities/models';
-import type { FolderChoice } from '../../bookmarks';
+import type { FolderChoice, FolderIdentity } from '../../bookmarks';
 import type { ImportData, ImportReport, PreparedExport } from '../entities/models';
 import type { Settings } from '../../settings';
 
@@ -25,6 +25,7 @@ export interface BackupDialogProps {
     id: string,
     expected: Settings,
     selection: BackupSelection,
+    expectedPath?: FolderIdentity[],
   ) => Promise<ImportReport>;
   resetData: () => Promise<void>;
 }
@@ -168,8 +169,8 @@ export function useBackupDialog(
     try {
       folders.value = await props.choices();
       folderError.value = '';
-      if (!folders.value.some((row) => row.id === destination.value))
-        destination.value = folders.value[0]?.id ?? '';
+      // Never redirect a retry to an unrelated folder when the selected ID is gone.
+      if (!folders.value.some((row) => row.id === destination.value)) destination.value = '';
     } catch {
       folderError.value = message('backup.import.errors.load_destinations');
     }
@@ -306,9 +307,20 @@ export function useBackupDialog(
     error.value = '';
     status.value = message('backup.import.status.importing');
     try {
-      const report = await props.importData(data.value, destination.value, expected.value, {
-        ...selection.value,
-      });
+      const expectedPath = needsDestination.value
+        ? folderTrail(folders.value, destination.value)
+        : undefined;
+      if (needsDestination.value && !expectedPath?.length)
+        throw new LocalizedError(message('backup.import.errors.destination_unavailable'));
+      const report = await props.importData(
+        data.value,
+        destination.value,
+        expected.value,
+        {
+          ...selection.value,
+        },
+        expectedPath,
+      );
       status.value = joinMessages([
         report.bookmarks
           ? message('backup.import.result.bookmarks', { count: report.bookmarks })
@@ -351,6 +363,11 @@ export function useBackupDialog(
     } catch (cause) {
       status.value = '';
       error.value = errorMessage(cause);
+      if (needsDestination.value) {
+        await loadFolders();
+        if (!destination.value && !folderError.value)
+          error.value = message('folders.errors.destination_changed');
+      }
     } finally {
       busy.value = false;
       await focus();

@@ -1,8 +1,8 @@
 import type { BackupPorts, IBackupService } from './interfaces';
 import { message } from '../../../common/i18n/messages';
 import { defaults, type Settings } from '../../settings';
-import type { BookmarkNode } from '../../bookmarks';
-import { isBookmark, isFolder } from '../../bookmarks/folders';
+import type { BookmarkNode, FolderIdentity } from '../../bookmarks';
+import { isBookmark, isFolder, matchesFolder } from '../../bookmarks/folders';
 import {
   allBackupSections,
   type BackupSelection,
@@ -113,6 +113,7 @@ export class BackupService implements IBackupService {
     expectedSettings?: Settings,
     selection: BackupSelection = allBackupSections,
     syncScope?: string | null,
+    expectedPath?: FolderIdentity[],
   ): Promise<ImportReport> => {
     const settings = selection.settings ? data.settings : undefined;
     const background = selection.background ? data.background : undefined;
@@ -123,10 +124,27 @@ export class BackupService implements IBackupService {
     const includeImages = selection.images;
     const target =
       includeBookmarks || includeImages ? await this.ports.source.folder(destination) : undefined;
-    const checkDestination = async () => {
-      const node = await this.ports.source.node(destination);
-      if (!isFolder(node) || node.unmodifiable || node.parentId !== target?.parentId)
+    const report: ImportReport = { bookmarks: 0, folders: 0, images: 0, warnings: [] };
+    const path = expectedPath ?? (target ? [target] : []);
+    const pathIds = path.map((folder) => folder.id);
+    const checkDestination = async (child?: FolderIdentity) => {
+      // Validate the native branch shown in the preview, not a new baseline
+      // taken after confirmation. Labels can coincide or change with locale.
+      if (path.at(-1)?.id !== destination)
         throw this.ports.error(message('backup.import.errors.destination_unavailable'));
+      const nodes = await this.ports.source.nodes(child ? [...pathIds, child.id] : pathIds);
+      for (const expected of path) {
+        const actual = nodes.get(expected.id);
+        if (!actual || !matchesFolder(actual, expected))
+          throw this.ports.error(message('backup.import.errors.folder_changed'));
+      }
+      if (child) {
+        const actual = nodes.get(child.id);
+        if (!actual || !isFolder(actual) || actual.unmodifiable || actual.parentId !== destination)
+          throw this.ports.error(message('backup.import.errors.folder_moved_or_deleted'));
+        if (actual.title !== child.title)
+          throw this.ports.error(message('backup.import.errors.folder_changed'));
+      }
     };
     if (settings && expectedSettings) {
       const currentSettings = this.ports.validate((await this.ports.settings.getValue())?.value);
@@ -137,7 +155,7 @@ export class BackupService implements IBackupService {
       )
         throw this.ports.error(message('backup.import.errors.settings_changed'));
     }
-    const report: ImportReport = { bookmarks: 0, folders: 0, images: 0, warnings: [] };
+    if (target && expectedPath) await checkDestination();
     // Consume existing siblings once, preserving intentional repeated entries in the backup.
     const siblings = new Map<string, BookmarkNode[]>();
     const take = async (parentId: string, title: string, url?: string) => {
@@ -152,18 +170,14 @@ export class BackupService implements IBackupService {
       );
       return index < 0 ? undefined : nodes.splice(index, 1)[0];
     };
-    const add = async (row: BackupBookmark, parentId: string) => {
-      await checkDestination();
-      if (parentId !== destination) {
-        const folder = await this.ports.source.node(parentId);
-        if (!isFolder(folder) || folder.unmodifiable || folder.parentId !== destination)
-          throw this.ports.error(message('backup.import.errors.folder_moved_or_deleted'));
-      }
+    const add = async (row: BackupBookmark, folder?: FolderIdentity) => {
+      const parentId = folder?.id ?? destination;
       const existing = await take(parentId, row.title, row.url);
       if (!existing && !includeBookmarks) {
         if (row.thumbnail || row.favicon) report.skipped = (report.skipped ?? 0) + 1;
         return;
       }
+      await checkDestination(folder);
       const node = existing
         ? await this.ports.source.node(existing.id)
         : await this.ports.data.create({ parentId, title: row.title, url: row.url });
@@ -178,6 +192,7 @@ export class BackupService implements IBackupService {
         throw this.ports.error(message('backup.import.errors.bookmark_changed'));
       for (const key of ['thumbnail', 'favicon'] as const)
         if (includeImages && row[key]) {
+          await checkDestination(folder);
           try {
             await this.ports.cache(node.id, row.url, key, row[key], {
               title: row.title,
@@ -208,10 +223,10 @@ export class BackupService implements IBackupService {
     };
     try {
       for (const entry of includeBookmarks || includeImages ? data.entries : []) {
-        await checkDestination();
-        if ('url' in entry) await add(entry, destination);
+        if ('url' in entry) await add(entry);
         else {
           const existing = await take(destination, entry.title);
+          await checkDestination();
           if (!existing && !includeBookmarks) {
             const missing = entry.children.filter((row) => row.thumbnail || row.favicon).length;
             if (missing) report.skipped = (report.skipped ?? 0) + missing;
@@ -228,7 +243,7 @@ export class BackupService implements IBackupService {
             folder.title !== entry.title
           )
             throw this.ports.error(message('backup.import.errors.folder_changed'));
-          for (const child of entry.children) await add(child, folder.id);
+          for (const child of entry.children) await add(child, folder);
         }
       }
       if (settings)
@@ -244,6 +259,7 @@ export class BackupService implements IBackupService {
       if (settings) report.settings = true;
       if (background !== undefined) report.background = true;
     } catch (error) {
+      if (expectedPath && !report.bookmarks && !report.folders && !report.images) throw error;
       report.error = message('backup.import.errors.interrupted', {
         error: this.ports.errorText(error),
       });

@@ -1,6 +1,6 @@
 import type { Settings, ISettingsService } from '../../settings';
 import type { IAppearanceService } from '../../appearance';
-import type { BookmarksDataPort, BookmarkNode } from '../../bookmarks';
+import type { BookmarksDataPort, BookmarkNode, FolderIdentity } from '../../bookmarks';
 import type { MessageText } from '../../../common/i18n/contracts';
 import type { BackupSelection, ImportData, ImportReport } from '../entities/models';
 
@@ -10,6 +10,7 @@ export interface BackupPorts {
     rootNode(): Promise<BookmarkNode>;
     folder(id: string): Promise<BookmarkNode>;
     node(id: string): Promise<BookmarkNode>;
+    nodes(ids: string[]): Promise<Map<string, BookmarkNode>>;
   };
   cache(
     id: string,
@@ -38,5 +39,6 @@ export interface IBackupService {
     expectedSettings?: Settings,
     selection?: BackupSelection,
     syncScope?: string | null,
+    expectedPath?: FolderIdentity[],
   ): Promise<ImportReport>;
 }
