@@ -10,6 +10,7 @@ import type { useFolderActions } from './useFolderActions';
 import type { useBookmarkActions } from './useBookmarkActions';
 import type { useConfirmation } from './useConfirmation';
 export function useContextActions({
+  editorVersion,
   openTab,
   source,
   bookmarkActions,
@@ -33,6 +34,7 @@ export function useContextActions({
   updateImages,
 }: Pick<DialState, 'snapshot' | 'revision' | 'run' | 'notice'> & {
   openTab(url: string): Promise<void>;
+  editorVersion: Ref<number>;
   source: Pick<IBookmarksSource, 'bookmark'>;
   bookmarkActions: Pick<IBookmarkActions, 'reorder' | 'reorderFolders' | 'remove'>;
   context: Ref<ContextState | undefined>;
@@ -84,6 +86,7 @@ export function useContextActions({
     const moveExpected = contextOrder.value.slice();
     const moveRevision = revision.value;
     const returnTarget = contextTarget.value;
+    const deletion = name === 'delete' ? ++editorVersion.value : undefined;
     closeContext();
     try {
       if ((selected || folder) && (name === 'move-left' || name === 'move-right')) {
@@ -115,6 +118,7 @@ export function useContextActions({
       if (name === 'edit') await openBookmark(selected);
       if (name === 'delete') {
         const expected = await source.bookmark(selected.id);
+        if (deletion !== editorVersion.value || overlayOpen.value) return;
         if (
           expected.url !== selected.url ||
           expected.parentId !== selected.parentId ||
@@ -138,9 +142,11 @@ export function useContextActions({
         }
       }
     } catch (error) {
+      if (deletion !== undefined && deletion !== editorVersion.value) return;
       notice.value = errorMessage(error);
     } finally {
-      if (!overlayOpen.value) restorePageFocus(returnTarget);
+      if (!overlayOpen.value && (deletion === undefined || deletion === editorVersion.value))
+        restorePageFocus(returnTarget);
     }
   }
   const contextOrder = computed(() =>

@@ -111,7 +111,9 @@ export function useFolderActions({
       editingFolder.value = folder;
     }
     if (name === 'delete') {
+      const request = editorVersion.value;
       const folder = await bookmarkActions.folderForRemoval(id);
+      if (request !== editorVersion.value) return;
       askConfirmation(
         message('folders.delete.title'),
         message('folders.delete.description', { folder_name: folder.title }),

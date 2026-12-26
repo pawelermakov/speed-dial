@@ -18,8 +18,10 @@ export interface Folder {
   index: number;
   virtual?: boolean;
 }
+export type FolderIdentity = Pick<BookmarkNode, 'id' | 'parentId' | 'title'>;
 export interface FolderChoice {
   id: string;
+  native: FolderIdentity;
   title: string;
   path: string;
   syncing?: boolean;

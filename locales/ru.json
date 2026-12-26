@@ -181,6 +181,8 @@
   "folders.delete.description": "Папка «{folder_name}» и всё её содержимое, включая скрытые вложенные папки, будут удалены из браузера. Удаление может синхронизироваться на другие устройства.",
   "folders.delete.title": "Удалить папку?",
   "folders.display.duplicate_root_name": "{folder_name} (папка)",
+  "folders.display.unnamed": "Без названия",
+  "folders.errors.destination_changed": "Папка изменилась. Выберите папку заново.",
   "folders.edit.title": "Изменить папку",
   "folders.errors.changed_before_drop": "Папка изменилась; повторите перетаскивание.",
   "folders.errors.changed_in_another_window": "Папка или её содержимое изменились. Откройте диалог заново.",

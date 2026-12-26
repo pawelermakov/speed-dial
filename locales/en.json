@@ -181,6 +181,8 @@
   "folders.delete.description": "The folder “{folder_name}” and all its contents, including hidden subfolders, will be deleted from the browser. This deletion may sync to other devices.",
   "folders.delete.title": "Delete folder?",
   "folders.display.duplicate_root_name": "{folder_name} (folder)",
+  "folders.display.unnamed": "Untitled",
+  "folders.errors.destination_changed": "The folder has changed. Select a folder again.",
   "folders.edit.title": "Edit folder",
   "folders.errors.changed_before_drop": "The folder changed; drag the item again.",
   "folders.errors.changed_in_another_window": "The folder or its contents have changed. Reopen the dialog.",

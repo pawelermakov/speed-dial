@@ -155,7 +155,6 @@ describe('browser event refresh lifecycle', () => {
         bookmark: async () => parent,
         parent: async () => parent,
       },
-      data: { getChildren: async () => [] },
       bookmarkActions: { add, edit: async () => false, reorder: async () => {} },
       loadCapture: async () => {
         throw new Error('Unexpected capture');

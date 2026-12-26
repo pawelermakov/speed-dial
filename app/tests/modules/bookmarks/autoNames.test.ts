@@ -26,6 +26,27 @@ beforeEach(async () => {
 afterEach(async () => {
   await db.delete();
 });
+it('refuses to create or update in a renamed destination before modifying the bookmark', async () => {
+  const target = await api.create({ parentId: 'other', title: 'Work' });
+  const before = await api.create({
+    parentId: 'other',
+    title: 'Original',
+    url: 'https://original.invalid/',
+  });
+  await api.update(target.id, { title: 'Archive' });
+  const input = {
+    parentId: target.id,
+    expectedParent: target,
+    title: 'Draft',
+    url: 'https://draft.invalid/',
+  };
+  await expect(module.actions.add(input)).rejects.toBeInstanceOf(LocalizedError);
+  await expect(module.actions.edit({ id: before.id, ...input })).rejects.toBeInstanceOf(
+    LocalizedError,
+  );
+  expect(await module.source.node(before.id)).toMatchObject(before);
+  expect(await api.getChildren(target.id)).toEqual([]);
+});
 it('leaves an intentionally empty native name untouched on a move', async () => {
   const folder = await api.create({ parentId: 'other', title: 'Destination' });
   const { id } = await api.create({ parentId: 'other', url: 'https://audit.invalid/', title: '' });

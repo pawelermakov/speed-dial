@@ -7,12 +7,12 @@ import type {
   Folder,
   IBookmarksSource,
   IBookmarkActions,
-  BookmarksDataPort,
+  FolderIdentity,
   IBookmarkCaptureService,
   PartialBookmarkEdit,
 } from '../modules/bookmarks';
 import { normalizeUrl } from '../common/helpers/url';
-import { folderOptionLabels } from '../modules/bookmarks/folders';
+import { folderOptionLabels, matchesFolder } from '../modules/bookmarks/folders';
 import type { DialState } from './screenTypes';
 import type { Ref } from 'vue';
 
@@ -20,7 +20,6 @@ export function useBookmarkActions({
   editorVersion = ref(0),
   source,
   bookmarkActions,
-  data,
   loadCapture,
   snapshot,
   disabled,
@@ -34,7 +33,6 @@ export function useBookmarkActions({
   editorVersion?: Ref<number>;
   source: Pick<IBookmarksSource, 'rootNode' | 'choices' | 'bookmark' | 'parent'>;
   bookmarkActions: Pick<IBookmarkActions, 'add' | 'edit' | 'reorder'>;
-  data: Pick<BookmarksDataPort, 'getChildren'>;
   loadCapture(): Promise<IBookmarkCaptureService>;
   disabled: Readonly<Ref<boolean>>;
   searching: Readonly<Ref<boolean>>;
@@ -45,32 +43,46 @@ export function useBookmarkActions({
   const editing = shallowRef<Bookmark>();
   const dialogError = ref<MessageText>('');
   const folderError = ref<MessageText>('');
-  const dialogFolders = ref<Folder[]>([]);
+  const dialogFolders = shallowRef<(Folder & { native: FolderIdentity })[]>([]);
+  async function destinations() {
+    const root = await source.rootNode();
+    const choices = await source.choices();
+    const current = choices.find((row) => row.id === root.id);
+    const rootTitle = current?.title ?? root.title;
+    return folderOptionLabels([
+      { id: root.id, path: rootTitle, index: -1, native: current?.native ?? root },
+      ...choices
+        .filter((row) => row.native.parentId === root.id)
+        .map((row, index) => ({
+          id: row.id,
+          native: row.native,
+          index,
+          path: row.title === rootTitle ? rootTitle + ' / ' + row.title : row.title,
+        })),
+    ]).map(({ id, label, index, native }) => ({ id, title: label, index, native }));
+  }
+  async function refreshDestinations(reason: MessageText) {
+    folderError.value = reason;
+    dialogFolders.value = await destinations();
+  }
+  function changedDestination(reason: MessageText) {
+    return (
+      typeof reason !== 'string' &&
+      'key' in reason &&
+      reason.key === 'folders.errors.destination_changed'
+    );
+  }
   let pendingCapture = false;
   async function openBookmark(bookmark?: Bookmark) {
     if (disabled.value || bookmarkDialog.value) return;
     const request = ++editorVersion.value;
     try {
-      const root = await source.rootNode();
-      if (request !== editorVersion.value) return;
-      const [choices, children, selected] = await Promise.all([
-        source.choices(),
-        data.getChildren(root.id),
+      const [folders, selected] = await Promise.all([
+        destinations(),
         bookmark && source.bookmark(bookmark.id),
       ]);
       if (request !== editorVersion.value || disabled.value) return;
-      const choiceIds = new Set(choices.map((choice) => choice.id));
-      const rootTitle = choices.find((row) => row.id === root.id)?.title || root.title;
-      dialogFolders.value = folderOptionLabels([
-        { id: root.id, path: rootTitle, index: -1 },
-        ...children
-          .filter((row) => !row.url && choiceIds.has(row.id))
-          .map((row) => ({
-            id: row.id,
-            path: row.title === rootTitle ? rootTitle + ' / ' + row.title : row.title,
-            index: row.index ?? 0,
-          })),
-      ]).map(({ id, label, index }) => ({ id, title: label, index }));
+      dialogFolders.value = folders;
       editing.value = bookmark && selected ? { ...bookmark, ...selected } : undefined;
       pendingCapture = false;
       dialogError.value = '';
@@ -95,10 +107,13 @@ export function useBookmarkActions({
     try {
       const selected = editing.value;
       const url = selected?.url === value.url ? value.url : normalizeUrl(value.url);
+      const expectedParent = dialogFolders.value.find((row) => row.id === value.parentId)?.native;
       try {
-        await source.parent(value.parentId);
+        const parent = await source.parent(value.parentId);
+        if (value.parentId && (!expectedParent || !matchesFolder(parent, expectedParent)))
+          throw new LocalizedError(message('folders.errors.destination_changed'));
       } catch (error) {
-        folderError.value = errorMessage(error);
+        await refreshDestinations(errorMessage(error));
         return;
       }
       const idResult = { id: selected?.id ?? '' };
@@ -112,6 +127,7 @@ export function useBookmarkActions({
               url,
               title: value.title,
               parentId: value.parentId,
+              expectedParent,
               titleEdited: value.titleEdited,
               expected: selected,
             });
@@ -122,15 +138,18 @@ export function useBookmarkActions({
               url,
               title: value.title,
               parentId: value.parentId,
+              expectedParent,
             });
         }))
       ) {
-        dialogError.value = notice.value;
+        if (changedDestination(notice.value)) await refreshDestinations(notice.value);
+        else dialogError.value = notice.value;
         return;
       }
       if (partial && selected) {
         editing.value = { ...selected, ...partial.saved };
         pendingCapture ||= partial.capture;
+        if (changedDestination(partial.error)) await refreshDestinations(partial.error);
         dialogError.value = message('bookmarks.errors.saved_but_move_failed', {
           error: partial.error,
         });

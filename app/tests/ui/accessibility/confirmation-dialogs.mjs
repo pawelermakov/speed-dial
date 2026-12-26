@@ -13,7 +13,7 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   await until(
     'return document.querySelector(".folder-root")?.textContent.trim()==="Confirmation test"&&document.querySelectorAll(".bookmark").length===1;',
   );
-  const menuAction = async (selector, label) => {
+  const openMenu = async (selector) => {
     await exec(
       'const e=document.querySelector(arguments[0]);e.focus();e.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:100,clientY:150}));',
       selector,
@@ -21,6 +21,9 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
     await until(
       'return document.activeElement?.getAttribute("role")==="menuitem"&&!document.activeElement.closest("[inert]");',
     );
+  };
+  const menuAction = async (selector, label) => {
+    await openMenu(selector);
     await exec(
       '[...document.querySelectorAll("[role=menuitem]")].find(e=>e.textContent.trim()===arguments[0]).click();',
       label,
@@ -189,6 +192,50 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
       '-id="' +
       (await exec('return editIds[arguments[0]];', index)) +
       '"]';
+    // A later menu owns the keyboard, even without opening a dialog.
+    await menuAction(await row(0), isFolder ? 'Удалить папку' : 'Удалить закладку');
+    await until('return typeof releaseEditor==="function";');
+    await openMenu(await row(1));
+    await exec(
+      'window.firstItem=document.activeElement;releaseEditor();await new Promise(r=>setTimeout(r,220));window.releaseEditor=null;',
+    );
+    assert.equal(
+      await exec('return !document.querySelector("dialog")&&document.activeElement===firstItem;'),
+      true,
+    );
+    await key('ArrowDown');
+    await until(
+      'return document.activeElement!==firstItem&&document.activeElement.getAttribute("role")==="menuitem";',
+    );
+    await key('Escape');
+    await until('return !document.querySelector("[role=menu]");');
+    // A delayed delete must not reopen over a newer editor, even after it closes.
+    await menuAction(await row(0), isFolder ? 'Удалить папку' : 'Удалить закладку');
+    await until('return typeof releaseEditor==="function";');
+    await menuAction(await row(1), label);
+    await until('return document.querySelector("' + input + '")?.value==="Original B";');
+    if (isFolder) {
+      await key('Escape');
+      await until('return !document.querySelector("dialog");');
+    }
+    await exec(
+      'releaseEditor();await new Promise(r=>setTimeout(r,220));window.releaseEditor=null;',
+    );
+    assert.equal(
+      await exec('return document.querySelectorAll("dialog[open]").length;'),
+      isFolder ? 0 : 1,
+    );
+    assert.equal(await exec('return !!document.querySelector(".confirmation-dialog");'), false);
+    if (!isFolder) {
+      assert.equal(
+        await exec(
+          'return document.activeElement.closest("dialog")?.contains(document.querySelector("#bookmark-title"));',
+        ),
+        true,
+      );
+      await key('Escape');
+      await until('return !document.querySelector("dialog");');
+    }
     await menuAction(await row(0), label);
     await until('return typeof releaseEditor==="function";');
     await menuAction(await row(1), label);
@@ -223,6 +270,44 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
   );
   await until('return document.querySelector(".bookmark-form button[type=submit]").disabled;');
   await key('Escape');
+  await until('return !document.querySelector("dialog");');
+  await exec(`window.targets=[];
+    for(const title of ['Work','  Work  ','Work (2)','','Без названия'])
+      targets.push((await api.bookmarks.create({parentId:parityRoot,title})).id);`);
+  await menuAction('.bookmark', 'Изменить закладку');
+  await until('return document.querySelectorAll("#bookmark-folder option").length===8;');
+  assert.deepEqual(
+    await exec(
+      'return [...document.querySelector("#bookmark-folder").options].slice(-5).map(o=>o.label);',
+    ),
+    ['Work', 'Work (3)', 'Work (2)', 'Без названия', 'Без названия (2)'],
+  );
+  await exec(`const select=document.querySelector("#bookmark-folder"), input=document.querySelector("#bookmark-title");
+    select.value=targets[0];select.dispatchEvent(new Event("change",{bubbles:true}));
+    input.value="New title";input.dispatchEvent(new Event("input",{bubbles:true}));
+    await api.bookmarks.update(targets[0],{title:"Archive"});input.form.requestSubmit();`);
+  await until(
+    'return !!document.querySelector("#bookmark-folder-error") && document.querySelector("#bookmark-folder")?.value==="" && document.querySelector(".bookmark-form button[type=submit]")?.disabled;',
+  );
+  assert.equal(
+    await exec(
+      'const n=(await api.bookmarks.get(editIds[0]))[0];return n.title==="Original A"&&n.parentId===parityRoot;',
+    ),
+    true,
+  );
+  await exec(`const e=document.querySelector("#bookmark-folder");
+    e.value=targets[0];e.dispatchEvent(new Event("change",{bubbles:true}));`);
+  await until(
+    'return document.querySelector("#bookmark-folder").selectedOptions[0]?.label==="Archive" && !document.querySelector(".bookmark-form button[type=submit]").disabled;',
+  );
+  await exec('document.querySelector("#bookmark-title").form.requestSubmit();');
+  await until('return !document.querySelector("dialog");');
+  assert.equal(
+    await exec(
+      'const n=(await api.bookmarks.get(editIds[0]))[0];return n.title==="New title"&&n.parentId===targets[0];',
+    ),
+    true,
+  );
   assert.deepEqual(await exec('return errors;'), []);
   caseDone('confirmation-actions-and-artifacts');
   console.log(

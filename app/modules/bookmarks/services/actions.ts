@@ -5,8 +5,8 @@ import type {
 } from './interfaces';
 import { message } from '../../../common/i18n/messages';
 import { errorMessage } from '../../../common/i18n/errors';
-import type { AutoNameTicket, BookmarkNode } from '../entities/models';
-import { isBookmark, isFolder } from '../helpers/folders';
+import type { AutoNameTicket, BookmarkNode, FolderIdentity } from '../entities/models';
+import { isBookmark, isFolder, matchesFolder } from '../helpers/folders';
 
 function matchesBookmark(
   node: BookmarkNode,
@@ -36,8 +36,14 @@ function sameTree(node: BookmarkNode, expected: BookmarkNode): boolean {
 }
 export class BookmarkActions implements IBookmarkActions {
   constructor(private readonly ports: BookmarkActionsDependencies) {}
-  async add(input: { url: string; title: string; parentId?: string }) {
-    const parent = await this.ports.source.parent(input.parentId);
+  private async destination(id?: string, expected?: FolderIdentity) {
+    const parent = await this.ports.source.parent(id);
+    if (expected && !matchesFolder(parent, expected))
+      throw this.ports.presentation.error(message('folders.errors.destination_changed'));
+    return parent;
+  }
+  async add(input: Parameters<IBookmarkActions['add']>[0]) {
+    const parent = await this.destination(input.parentId, input.expectedParent);
     const url = this.ports.normalizeUrl(input.url);
     const title = input.title.trim() ? input.title : '';
     const id = (
@@ -60,7 +66,15 @@ export class BookmarkActions implements IBookmarkActions {
       .put({ bookmarkId, url, token: crypto.randomUUID(), pendingEdit })
       .catch(() => {});
   }
-  async edit({ id, url, title, parentId, titleEdited = true, expected }: EditBookmarkInput) {
+  async edit({
+    id,
+    url,
+    title,
+    parentId,
+    titleEdited = true,
+    expected,
+    expectedParent,
+  }: EditBookmarkInput) {
     const before = await this.ports.source.bookmark(id);
     if (!matchesBookmark(before, expected))
       throw this.ports.presentation.error(message('bookmarks.errors.changed_in_another_window'));
@@ -74,7 +88,7 @@ export class BookmarkActions implements IBookmarkActions {
     }
     if (!titleEdited) title = before.title;
     else if (!title.trim()) title = '';
-    if (parentId) await this.ports.source.parent(parentId);
+    if (parentId) await this.destination(parentId, expectedParent);
     const marker = webUrl ? await this.ports.metadata.get(id).catch(() => undefined) : undefined;
     const automatic =
       webUrl &&
@@ -97,6 +111,7 @@ export class BookmarkActions implements IBookmarkActions {
     }
     try {
       if (changed) {
+        if (expectedParent) await this.destination(parentId, expectedParent);
         // The browser editor is not covered by our lock. Recheck after metadata I/O.
         const latest = await this.ports.source.node(id);
         if (latest.unmodifiable || !matchesBookmark(latest, before))
@@ -115,8 +130,12 @@ export class BookmarkActions implements IBookmarkActions {
     if (parentId && parentId !== before.parentId) {
       const saved = { url, title: nextTitle, parentId: before.parentId! };
       try {
-        await this.ports.source.parent(parentId);
         if (!matchesBookmark(await this.ports.source.bookmark(id), saved))
+          throw this.ports.presentation.error(
+            message('bookmarks.errors.changed_in_another_window'),
+          );
+        await this.destination(parentId, expectedParent);
+        if (expectedParent && !matchesBookmark(await this.ports.source.node(id), saved))
           throw this.ports.presentation.error(
             message('bookmarks.errors.changed_in_another_window'),
           );

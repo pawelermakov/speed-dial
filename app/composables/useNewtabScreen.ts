@@ -43,7 +43,6 @@ export function useNewtabScreen() {
     editorVersion,
     source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,
-    data: bookmarkModule.data,
     loadCapture: bookmarkModule.capture,
     snapshot: dial.snapshot,
     disabled,
@@ -96,6 +95,14 @@ export function useNewtabScreen() {
     editorVersion.value++;
   };
   watch([overlayOpen, () => dial.snapshot.value.rootId], invalidateEditor, { flush: 'sync' });
+  // Opening a menu supersedes pending actions. Closing it starts the selected action.
+  watch(
+    context,
+    (menu) => {
+      if (menu) invalidateEditor();
+    },
+    { flush: 'sync' },
+  );
   onUnmounted(invalidateEditor);
   const focus = useScreenFocus({
     snapshot: dial.snapshot,
@@ -105,6 +112,7 @@ export function useNewtabScreen() {
     context,
   });
   const contextActions = useContextActions({
+    editorVersion,
     openTab: services.openTab,
     source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,

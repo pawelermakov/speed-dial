@@ -318,9 +318,20 @@ try {
     await open();
     await ui.select(folder, stale);
     await fill(url, site + '/stale');
+    await evaluate(
+      (id) => (globalThis.browser ?? chrome).bookmarks.update(id, { title: 'Renamed' }),
+      stale,
+    );
+    await click('dialog button[type=submit]');
+    await ui.visible('#bookmark-folder-error');
+    await ui.value(folder, '');
+    assert.deepEqual(await evaluate(readRows, stale), []);
+    await ui.select(folder, stale);
     await evaluate((id) => (globalThis.browser ?? chrome).bookmarks.removeTree(id), stale);
     await click('dialog button[type=submit]');
     await ui.visible('#bookmark-folder-error');
+    await ui.value(folder, '');
+    await ui.disabled(folder, false);
     await key('Escape');
     await ui.count('dialog', 0);
     await edit();

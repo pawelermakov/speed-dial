@@ -7,6 +7,7 @@ import type {
   BookmarkAssets,
   BookmarkNode,
   FolderChoice,
+  FolderIdentity,
   BookmarksView,
 } from '../entities/models';
 
@@ -114,7 +115,12 @@ export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort
   prepareRead(): (choices: FolderChoice[]) => Promise<BookmarksView>;
 }
 export interface IBookmarkActions {
-  add(input: { url: string; title: string; parentId?: string }): Promise<string>;
+  add(input: {
+    url: string;
+    title: string;
+    parentId?: string;
+    expectedParent?: FolderIdentity;
+  }): Promise<string>;
   edit(input: EditBookmarkInput): Promise<boolean | PartialBookmarkEdit>;
   autoNameTicket(id: string): Promise<AutoNameTicket | undefined>;
   applyCapturedTitle(
@@ -149,6 +155,7 @@ export interface IBookmarkActions {
 }
 export interface EditBookmarkInput {
   id: string;
+  expectedParent?: FolderIdentity;
   url: string;
   title: string;
   parentId?: string;

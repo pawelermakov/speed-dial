@@ -3,7 +3,7 @@ import { useUiI18n } from '../../../common/i18n';
 import { type MessageText } from '../../../common/i18n/contracts';
 import SelectChevron from '../../../common/components/SelectChevron.vue';
 import { ui } from '../../../common/ui/controls';
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { normalizeBookmarkUrl } from '../helpers/url';
 import type { Bookmark, Folder } from '../entities/models';
 import SwitchControl from '../../../common/components/SwitchControl.vue';
@@ -41,6 +41,12 @@ const parentId = ref(
       ? props.activeId!
       : props.folders[0]?.id),
 );
+watch(
+  () => props.folders,
+  () => {
+    parentId.value = '';
+  },
+);
 const validUrl = computed(() => {
   try {
     normalizeBookmarkUrl(url.value);
@@ -50,7 +56,7 @@ const validUrl = computed(() => {
   }
 });
 function submit() {
-  if (props.busy || !validUrl.value) return;
+  if (props.busy || !validUrl.value || !parentId.value) return;
   emit('save', {
     url: url.value,
     title: title.value,
@@ -109,6 +115,7 @@ function submit() {
             :aria-invalid="!!folderError"
             :aria-describedby="folderError ? 'bookmark-folder-error' : undefined"
           >
+            <option v-if="!parentId" disabled value="">{{ $t('bookmarks.fields.folder') }}</option>
             <option v-for="folder in folders" :key="folder.id" :value="folder.id">
               {{ folder.title }}
             </option></select
@@ -131,7 +138,12 @@ function submit() {
       </SwitchControl>
       <p v-if="error" role="alert">{{ formatMessage(error) }}</p>
       <p v-if="busy" role="status">{{ $t('common.saving') }}</p>
-      <button type="submit" class="button" :class="ui.button" :disabled="busy || !validUrl">
+      <button
+        type="submit"
+        class="button"
+        :class="ui.button"
+        :disabled="busy || !validUrl || !parentId"
+      >
         <span class="ui-action-label">{{ bookmark ? $t('common.save') : $t('common.add') }}</span>
       </button>
     </form>

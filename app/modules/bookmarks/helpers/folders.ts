@@ -1,4 +1,4 @@
-import type { BookmarkNode, FolderChoice } from '../entities/models';
+import type { BookmarkNode, FolderChoice, FolderIdentity } from '../entities/models';
 import type { BookmarkPresentation } from '../services/interfaces';
 
 export function isBookmark(node: BookmarkNode): boolean {
@@ -48,10 +48,12 @@ export function folderChoices(
     const firefoxType =
       standard && node.parentId === 'root________' ? firefoxTypes[node.id] : undefined;
     const folderType = node.folderType || firefoxType;
-    const title = folderType
+    const name = folderType
       ? (systemLabels[folderType] ??
         (folderType === 'menu' ? translate('folders.system.menu') : node.title))
       : node.title;
+    // Native option labels collapse whitespace. Disambiguate what users see.
+    const title = name.trim().replace(/\s+/g, ' ') || translate('folders.display.unnamed');
     const location =
       standard && node.syncing !== undefined
         ? node.syncing
@@ -62,6 +64,7 @@ export function folderChoices(
     if (!technical && selectable(node))
       result.push({
         id: node.id,
+        native: { id: node.id, parentId: node.parentId, title: node.title },
         title,
         path: next,
         syncing: node.syncing,
@@ -74,6 +77,26 @@ export function folderChoices(
       stack.push({ node: children[i]!, path: next, blocked: managed });
   }
   return result;
+}
+export function matchesFolder(node: BookmarkNode, expected: FolderIdentity) {
+  return (
+    isFolder(node) &&
+    !node.unmodifiable &&
+    node.id === expected.id &&
+    node.parentId === expected.parentId &&
+    node.title === expected.title
+  );
+}
+
+// Build the selected branch only. Translated labels and sibling order aren't identity.
+export function folderTrail(choices: FolderChoice[], id: string): FolderIdentity[] {
+  const byId = new Map(choices.map((choice) => [choice.id, choice.native]));
+  const trail: FolderIdentity[] = [];
+  for (let node = byId.get(id); node; node = node.parentId ? byId.get(node.parentId) : undefined) {
+    trail.push(node);
+    byId.delete(node.id);
+  }
+  return trail.reverse();
 }
 export function defaultFolderId(choices: FolderChoice[]): string | null {
   const others = choices.filter(

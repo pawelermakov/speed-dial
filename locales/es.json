@@ -181,6 +181,8 @@
   "folders.delete.description": "La carpeta «{folder_name}» y todo su contenido, incluidas las subcarpetas ocultas, se eliminarán del navegador. Esta eliminación puede sincronizarse con otros dispositivos.",
   "folders.delete.title": "¿Eliminar carpeta?",
   "folders.display.duplicate_root_name": "{folder_name} (carpeta)",
+  "folders.display.unnamed": "Sin título",
+  "folders.errors.destination_changed": "La carpeta ha cambiado. Vuelve a seleccionar una carpeta.",
   "folders.edit.title": "Editar carpeta",
   "folders.errors.changed_before_drop": "La carpeta ha cambiado; vuelve a arrastrar el elemento.",
   "folders.errors.changed_in_another_window": "La carpeta o su contenido han cambiado. Vuelve a abrir el diálogo.",

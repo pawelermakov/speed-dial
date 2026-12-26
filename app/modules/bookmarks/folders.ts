@@ -3,6 +3,8 @@ export {
   folderChoices,
   defaultFolderId,
   folderOptionLabels,
+  folderTrail,
+  matchesFolder,
   isFolder,
   isBookmark,
   selectable,
