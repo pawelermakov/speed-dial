@@ -107,6 +107,7 @@ export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort
   selectFolder(id: string): void;
   choices(): Promise<FolderChoice[]>;
   folder(id: string): Promise<BookmarkNode>;
+  storedRoot(): Promise<string | null>;
   adoptRoot(id: string | null): Promise<void>;
   selectRoot(id: string, scope?: string | null): Promise<void>;
   initialize(): Promise<void>;

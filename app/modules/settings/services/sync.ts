@@ -106,6 +106,7 @@ export class SettingsSync {
   private timer?: ReturnType<typeof setTimeout>;
   private tail: Promise<unknown> = Promise.resolve();
   private epoch = 0;
+  private deliveryVersion = 0;
   private accountScope: string | null = null;
   private offerMissingSettings = false;
   private lastWrite = 0;
@@ -148,9 +149,14 @@ export class SettingsSync {
       const scope = source === 'local' ? null : await this.verifiedScope(epoch);
       if (source !== 'local' && !scope) return;
       const foreign = scope !== null && outbox?.scope != null && outbox.scope !== scope;
-      const pending = foreign || outbox?.scope === null ? null : outbox;
-      const next = { ...current, ...patch, ...pending?.patch, ...unassigned?.patch };
+      let pending = foreign || outbox?.scope === null ? null : outbox;
       const changes: Record<string, unknown> = {};
+      if (pending?.fillOnly?.some((key) => key in patch)) {
+        for (const key of pending.fillOnly) if (key in patch) delete pending.patch[key];
+        pending = readOutbox(pending);
+        changes[outboxKey] = pending;
+      }
+      const next = { ...current, ...patch, ...pending?.patch, ...unassigned?.patch };
       const raw = (local.settings as { value?: unknown } | undefined)?.value;
       if (!equal(local.settings ? raw : current, next)) changes.settings = { value: next };
       if (source === 'snapshot' && foreign) changes[outboxKey] = null;
@@ -184,9 +190,13 @@ export class SettingsSync {
       const current = readOutbox(local[outboxKey]);
       if (epoch !== this.epoch || !current || current.scope !== outbox.scope) return;
       for (const key of settingKeys)
-        if (current.patch[key] === outbox.patch[key]) delete current.patch[key];
+        if (
+          current.patch[key] === outbox.patch[key] &&
+          !!current.fillOnly?.includes(key) === !!outbox.fillOnly?.includes(key)
+        )
+          delete current.patch[key];
       await this.ports.local.set({
-        [outboxKey]: Object.keys(current.patch).length ? current : null,
+        [outboxKey]: readOutbox(current),
       });
     });
   }
@@ -243,9 +253,10 @@ export class SettingsSync {
     if (epoch !== this.epoch) return;
     if (selection) {
       if (
-        selection.scope !== null &&
-        this.accountScope !== null &&
-        selection.scope !== this.accountScope
+        (selection.fillOnly && this.cloud[folderKey] !== undefined) ||
+        (selection.scope !== null &&
+          this.accountScope !== null &&
+          selection.scope !== this.accountScope)
       ) {
         await this.clearPendingRoot(selection, epoch);
       } else {
@@ -396,6 +407,36 @@ export class SettingsSync {
               if (value !== undefined) batch[syncPrefix + key] = value;
             }
           }
+          // Sync events may be queued behind this flush. Recheck even when the
+          // last snapshot was empty, including after a failed write or restart.
+          let fills = scopedOutbox?.fillOnly?.map((key) => syncPrefix + key) ?? [];
+          if (scopedRoot?.fillOnly) fills.push(folderKey);
+          let checkedVersion = this.deliveryVersion;
+          while (fills.length) {
+            checkedVersion = this.deliveryVersion;
+            const fresh = await this.ports.sync.get(fills);
+            if (!(await this.verifiedScope(epoch))) return;
+            const delivered = syncPatch(fresh);
+            if (Object.keys(delivered).length) {
+              if (!(await this.apply(delivered, 'event')) || epoch !== this.epoch) return;
+              for (const key of settingKeys) {
+                if (!(key in delivered)) continue;
+                this.cloud[syncPrefix + key] = delivered[key];
+                delete batch[syncPrefix + key];
+              }
+            }
+            if (scopedRoot?.fillOnly && fresh[folderKey] !== undefined) {
+              delete batch[folderKey];
+              this.cloud[folderKey] = fresh[folderKey];
+              await this.clearPendingRoot(scopedRoot, epoch);
+              await this.restoreFolder(epoch);
+            }
+            // Applying a delivery can wait for the data lock or an entire folder
+            // tree. Only retry remaining gaps, shrinking the set on each pass.
+            const remaining = fills.filter((key) => Object.hasOwn(batch, key));
+            if (remaining.length === fills.length) break;
+            fills = remaining;
+          }
           const keys = Object.keys(batch);
           // Cached values can be older than a lost or delayed onChanged event.
           // Only a fresh read or a successful write can acknowledge a local edit.
@@ -415,6 +456,11 @@ export class SettingsSync {
           }
           if (keys.length && !(await this.verifiedScope(epoch))) return;
           if (epoch !== this.epoch) return;
+          if (fills.length && checkedVersion !== this.deliveryVersion) {
+            // remote() is queued behind us. Keep the outbox intact until it runs.
+            this.needsFlush = true;
+            return;
+          }
           if (writing) await this.ports.sync.set(changes);
           if (epoch !== this.epoch) return;
           Object.assign(this.cloud, batch);
@@ -480,6 +526,7 @@ export class SettingsSync {
     const epoch = this.epoch;
     const keys = Object.keys(changes).filter((key) => syncKeys.has(key));
     if (!keys.length) return Promise.resolve();
+    this.deliveryVersion++;
     return this.serial(async () => {
       let values: Record<string, unknown>;
       try {
@@ -744,14 +791,23 @@ export class SettingsSync {
           // A prompt about missing fields cannot approve overwriting existing Sync data.
           if (localChanges !== this.confirmation(unassigned, root).localChanges) return;
           const upload: Partial<Settings> = pending?.scope === scope ? { ...pending.patch } : {};
+          const fillOnly = new Set(pending?.scope === scope ? pending.fillOnly : []);
+          for (const key of fillOnly) {
+            if (key in patch || (transfer && key in (unassigned?.patch ?? {}))) {
+              fillOnly.delete(key);
+              delete upload[key];
+            }
+          }
           if (transfer) Object.assign(upload, unassigned?.patch);
           for (const key of settingKeys) {
             if (
               !(key in patch) &&
               !(key in upload) &&
               (migrate || key in (unassigned?.patch ?? {}))
-            )
+            ) {
+              fillOnly.add(key);
               Object.assign(upload, { [key]: transfer ? local[key] : defaults[key] });
+            }
           }
           const localId = stored.rootFolderId;
           const initialRoot =
@@ -760,11 +816,13 @@ export class SettingsSync {
             !root &&
             remote[folderKey] === undefined &&
             typeof localId === 'string'
-              ? pendingFolder(localId, scope)
+              ? { ...pendingFolder(localId, scope), fillOnly: true }
               : undefined;
           await this.ports.local.set({
             settings: { value: { ...local, ...patch, ...upload } },
-            [outboxKey]: Object.keys(upload).length ? { scope, patch: upload } : null,
+            [outboxKey]: Object.keys(upload).length
+              ? { scope, patch: upload, ...(fillOnly.size ? { fillOnly: [...fillOnly] } : {}) }
+              : null,
             ...(unassigned ? { [unassignedOutboxKey]: null } : {}),
             ...(unassignedRoot
               ? {

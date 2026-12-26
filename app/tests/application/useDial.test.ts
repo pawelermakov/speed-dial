@@ -74,6 +74,7 @@ beforeEach(() => {
   source = {
     rootId: null,
     watchRoot: vi.fn(() => () => {}),
+    storedRoot: vi.fn(async () => null),
     selectRoot: vi.fn(async () => {}),
     adoptRoot: vi.fn(async () => {}),
   };
@@ -132,6 +133,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe('browser event refresh lifecycle', () => {
+  it('uses the current stored root when an intermediate change is queued behind the data lock', async () => {
+    Object.assign(source, { rootId: 'a' });
+    vi.mocked(source.storedRoot).mockResolvedValue('a');
+    useDial(dependencies, testTranslations);
+    const notify = vi.mocked(source.watchRoot).mock.calls[0]![0];
+    await Promise.all([notify('b'), notify('a')]);
+    expect(source.storedRoot).toHaveBeenCalled();
+    expect(source.adoptRoot).not.toHaveBeenCalledWith('b');
+  });
   it('finishes a successful bookmark creation and retries only the failed read', async () => {
     const dial = useDial(dependencies, testTranslations);
     await state.mounted[0]!();

@@ -54,9 +54,14 @@ export class SettingsStorage implements SettingsPort {
       changes[unassignedOutboxKey] = pending;
       if (previous?.scope === null) changes[outboxKey] = null;
     } else {
+      const fillOnly =
+        previous?.scope === scope
+          ? previous.fillOnly?.filter((key) => !Object.hasOwn(patch, key))
+          : undefined;
       changes[outboxKey] = {
         scope,
         patch: { ...(previous?.scope === scope ? previous.patch : {}), ...patch },
+        ...(fillOnly?.length ? { fillOnly } : {}),
       };
       if (unassigned) {
         // A new explicit edit supersedes any older request for that same field.

@@ -60,6 +60,9 @@ export class BookmarksSource implements IBookmarksSource {
     this.sourceNotice = undefined;
     if (changed) this.activeId = null;
   }
+  storedRoot() {
+    return this.root.getValue();
+  }
   async initialize() {
     this.rootId = await this.root.getValue();
     this.activeId = null;
@@ -135,6 +138,14 @@ export class BookmarksSource implements IBookmarksSource {
     // Complete only after the parent snapshot's settings/background reads succeeded.
     return async (choices: FolderChoice[]): Promise<BookmarksView> => {
       let rootNotice = this.sourceNotice;
+      if (rootId && !choices.some((choice) => choice.id === rootId)) {
+        // A peer may already have selected a valid root while this view was stale.
+        const stored = await this.storedRoot();
+        if (stored !== rootId && choices.some((choice) => choice.id === stored)) {
+          rootId = stored;
+          activeId = null;
+        }
+      }
       if (!rootId || !choices.some((choice) => choice.id === rootId)) {
         rootId = defaultFolderId(choices);
         activeId = null;

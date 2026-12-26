@@ -10,6 +10,7 @@ export interface DialSourcePort {
   clearSourceNotice?(): void;
   watchRoot(callback: (id: string | null) => void | Promise<void>): () => void;
   selectRoot(id: string, scope: string | null): Promise<void>;
+  storedRoot(): Promise<string | null>;
   adoptRoot(id: string | null): Promise<void>;
 }
 export interface DialEventsPort {

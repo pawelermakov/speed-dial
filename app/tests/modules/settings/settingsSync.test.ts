@@ -1683,6 +1683,93 @@ describe('account boundaries', () => {
     await f.c.flush();
     expect(f.sync.set).not.toHaveBeenCalled();
   });
+  it.each([true, false])(
+    'preserves deliveries between confirmation and flush, transfer=%s',
+    async (transfer) => {
+      const width = syncPrefix + 'width';
+      const remote = locateFolder(tree(), 'b')!;
+      const f = fixture({ ...localSettings({ width: 74 }), rootFolderId: 'a' });
+      await f.c.initialize();
+      expect(await f.confirm(transfer)).toBe(true);
+      // Intentionally omit onChanged. The write itself must read the latest values.
+      Object.assign(f.sync.values, { [width]: 94, [folderKey]: remote });
+      await f.c.flush();
+      expect(settings(f.local).width).toBe(94);
+      expect(f.sync.values[width]).toBe(94);
+      expect(f.sync.values[folderKey]).toEqual(remote);
+      if (transfer) expect(f.local.values.rootFolderId).toBe('b');
+      expect(f.local.values[outboxKey]).toBeNull();
+    },
+  );
+  it.each([true, false])(
+    'rechecks missing fields after restoring a folder, notified=%s',
+    async (notify) => {
+      const f = fixture({ ...localSettings({ width: 74 }), rootFolderId: 'a' });
+      const width = syncPrefix + 'width';
+      await f.c.initialize();
+      expect(await f.confirm(true)).toBe(true);
+      f.sync.values[folderKey] = locateFolder(tree(), 'b')!;
+      let event: Promise<void> | undefined;
+      f.readTree.mockResolvedValueOnce(tree()).mockImplementationOnce(async () => {
+        f.sync.values[width] = 94;
+        if (notify) event = f.c.remote({ [width]: { newValue: 94 } });
+        return tree();
+      });
+      await f.c.flush();
+      await event;
+      expect(f.local.values.rootFolderId).toBe('b');
+      expect(settings(f.local).width).toBe(94);
+      expect(f.sync.values[width]).toBe(94);
+      for (const [patch] of f.sync.set.mock.calls) expect(patch).not.toHaveProperty([width]);
+    },
+  );
+  it('defers a fill when a delivery arrives after the last read', async () => {
+    const f = fixture(localSettings({ width: 74 }));
+    const width = syncPrefix + 'width';
+    await f.c.initialize();
+    await f.confirm(true);
+    let event: Promise<void> | undefined;
+    const write = f.local.set.getMockImplementation()!;
+    f.local.set.mockImplementation(async (values) => {
+      await write(values);
+      if ('settingsSyncLastWrite' in values && !event) {
+        f.sync.values[width] = 94;
+        event = f.c.remote({ [width]: { newValue: 94 } });
+      }
+    });
+    await f.c.flush();
+    await event;
+    await f.c.flush();
+    expect(settings(f.local).width).toBe(94);
+    expect(f.sync.values[width]).toBe(94);
+    expect(f.local.values[outboxKey]).toBeNull();
+    for (const [patch] of f.sync.set.mock.calls) expect(patch).not.toHaveProperty([width]);
+  });
+  it('keeps missing-only intent on retry across restart and preserves an explicit later edit', async () => {
+    const f = fixture({ ...localSettings({ width: 74, space: 14 }), rootFolderId: 'a' });
+    await f.c.initialize();
+    await f.confirm(true);
+    await f.storage.setValue({ value: { ...settings(f.local), space: 18 } });
+    f.sync.set.mockRejectedValueOnce(Error('offline'));
+    await f.c.flush();
+    f.c.dispose();
+    const remote = locateFolder(tree(), 'b')!;
+    const after = fixture(f.local.values, {
+      [syncPrefix + 'width']: 94,
+      [syncPrefix + 'space']: 20,
+      [folderKey]: remote,
+    });
+    await after.c.initialize();
+    expect(settings(after.local)).toMatchObject({ width: 94, space: 18 });
+    expect(after.local.values.rootFolderId).toBe('b');
+    await after.c.retry();
+    expect(after.sync.values).toMatchObject({
+      [syncPrefix + 'width']: 94,
+      [syncPrefix + 'space']: 18,
+      [folderKey]: remote,
+    });
+    expect(after.local.values[outboxKey]).toBeNull();
+  });
   it('one-time confirmation reads late cloud data again and uploads only missing settings', async () => {
     const f = fixture({ ...localSettings({ width: 70, space: 12 }) });
     await f.c.initialize();

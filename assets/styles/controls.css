@@ -132,7 +132,7 @@
   overflow-wrap: anywhere;
 }
 .notice,
-.page > div[role='alert'] {
+.page-notifications > div[role='alert'] {
   background: var(--surface-empty);
   color: var(--ui-text);
 }

@@ -30,13 +30,18 @@ export function syncPatch(values: Record<string, unknown>): Partial<Settings> {
 
 export function readOutbox(value: unknown): SettingsOutbox | null {
   if (!value || typeof value !== 'object') return null;
-  const { scope, patch } = value as Partial<SettingsOutbox>;
+  const { scope, patch, fillOnly } = value as Partial<SettingsOutbox>;
   if ((typeof scope !== 'string' && scope !== null) || !patch || typeof patch !== 'object')
     return null;
   const fields = Object.fromEntries(
     settingKeys.filter((key) => validSetting(key, patch[key])).map((key) => [key, patch[key]]),
   );
-  return Object.keys(fields).length ? { scope, patch: fields } : null;
+  if (!Object.keys(fields).length) return null;
+  const missing =
+    Array.isArray(fillOnly) && scope !== null
+      ? settingKeys.filter((key) => key in fields && fillOnly.includes(key))
+      : [];
+  return { scope, patch: fields, ...(missing.length ? { fillOnly: missing } : {}) };
 }
 
 export function readUnassignedOutbox(value: unknown, previous: SettingsOutbox | null) {

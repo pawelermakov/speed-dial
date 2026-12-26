@@ -44,31 +44,36 @@ const { showContext } = contextActions;
       <NewtabBookmarks />
     </main>
     <div
-      v-if="!settingsOpen && Object.keys(settingErrors).length"
-      role="alert"
-      class="fixed bottom-4 left-4 right-4 p-4 rounded-[var(--ui-radius)] shadow-[var(--ui-shadow-popover)] z-50 break-words"
+      v-if="!settingsOpen && (Object.keys(settingErrors).length || notice || refreshWarning)"
+      class="page-notifications fixed bottom-4 left-4 right-4 z-50 flex flex-col gap-2 max-h-[calc(100dvh-2rem)] overflow-y-auto"
     >
-      {{ formatMessage(joinMessages(Object.values(settingErrors))) }}
-    </div>
-    <div
-      v-if="(notice || refreshWarning) && !settingsOpen"
-      role="status"
-      class="notice fixed bottom-4 left-4 right-4 p-4 rounded-[var(--ui-radius)] shadow-[var(--ui-shadow-popover)] flex justify-between items-start gap-3 z-50 [overflow-wrap:anywhere]"
-    >
-      <span>{{ formatMessage(joinMessages([notice, refreshWarning])) }}</span>
-      <button v-if="refreshWarning" class="ui-hover" @click="retryRefresh">
-        {{ $t('common.retry') }}
-      </button>
-      <button
-        class="ui-hover rounded-full"
-        :aria-label="$t('notifications.dismiss')"
-        @click="
-          notice = '';
-          refreshWarning = '';
-        "
+      <div
+        v-if="Object.keys(settingErrors).length"
+        role="alert"
+        class="p-4 rounded-[var(--ui-radius)] shadow-[var(--ui-shadow-popover)] break-words"
       >
-        ×
-      </button>
+        {{ formatMessage(joinMessages(Object.values(settingErrors))) }}
+      </div>
+      <div
+        v-if="notice || refreshWarning"
+        role="status"
+        class="notice p-4 rounded-[var(--ui-radius)] shadow-[var(--ui-shadow-popover)] flex justify-between items-start gap-3 [overflow-wrap:anywhere]"
+      >
+        <span>{{ formatMessage(joinMessages([notice, refreshWarning])) }}</span>
+        <button v-if="refreshWarning" class="ui-hover" @click="retryRefresh">
+          {{ $t('common.retry') }}
+        </button>
+        <button
+          class="ui-hover rounded-full"
+          :aria-label="$t('notifications.dismiss')"
+          @click="
+            notice = '';
+            refreshWarning = '';
+          "
+        >
+          ×
+        </button>
+      </div>
     </div>
     <NewtabDialogHost />
   </div>

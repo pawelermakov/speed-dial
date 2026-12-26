@@ -17,6 +17,8 @@ export const lastKnownScopeKey = 'settingsSyncLastKnownScope.v1';
 export interface SettingsOutbox {
   scope: string | null;
   patch: Partial<Settings>;
+  // Values proposed for missing fields must yield to a later Sync delivery.
+  fillOnly?: (keyof Settings)[];
 }
 export type SyncStatus = 'enabled' | 'disabled' | 'unknown' | 'unavailable';
 export interface SyncInfo {

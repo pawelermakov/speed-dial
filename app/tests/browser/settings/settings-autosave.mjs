@@ -72,6 +72,17 @@ const delayFolderRead = (id) => {
 
 const rapidSourceChanges = ({ root, other }) => {
   const select = document.querySelector('#bookmark-folder');
+  const local = (globalThis.browser ?? chrome).storage.local;
+  const set = local.set.bind(local);
+  window.rootWrites = [];
+  local.set = async (values) => {
+    if (!values.rootFolderId) return set(values);
+    if (!window.rootWrites.length) await new Promise((resolve) => setTimeout(resolve, 160));
+    await set(values);
+    if (values.rootFolderId === root) await new Promise((resolve) => setTimeout(resolve, 100));
+    window.rootWrites.push(values.rootFolderId);
+    if (window.rootWrites.length === 4) local.set = set;
+  };
   for (const id of [other, root, other, root]) {
     select.value = id;
     select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -199,8 +210,38 @@ await runSharedScenario(
     await fill(width, '75');
     await blur(driver, width);
     await ui.containsText('.settings [role=alert]', 'Ширина');
+    await evaluate(() => {
+      const file = document.querySelector('#background'),
+        data = new DataTransfer();
+      data.items.add(new File(['invalid'], 'broken.png', { type: 'image/png' }));
+      file.files = data.files;
+      file.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await poll(() =>
+      evaluate(() => document.querySelector('.settings').textContent.includes('Фон:')),
+    ).toBe(true);
     await close(driver);
     await ui.containsText('[role=alert]', 'settings write failed');
+    await ui.visible('.notice');
+    for (const size of [1280, 320]) {
+      await resize(size, 800);
+      assert.ok(
+        await evaluate(() => {
+          const error = document.querySelector('.page-notifications [role=alert]'),
+            notice = document.querySelector('.notice'),
+            dismiss = notice.querySelector('button'),
+            rect = dismiss.getBoundingClientRect();
+          return (
+            error.getBoundingClientRect().bottom <= notice.getBoundingClientRect().top &&
+            dismiss.contains(
+              document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+            )
+          );
+        }),
+      );
+    }
+    await click('.notice button');
+    await resize(1280, 800);
     assert.equal(await stored(driver, 'width'), 70);
     await evaluate(() => window.restoreSet());
     await open(driver);
@@ -236,6 +277,11 @@ await runSharedScenario(
     await ui.attribute(await ui.byText('button.folder-tab', 'Folder B'), 'aria-pressed', 'true');
     await ui.attribute('.bookmark', 'href', 'https://b.example/');
     await evaluate(() => window.restoreChildren());
+    const observer = await newPeer();
+    await observer.releaseApp();
+    const displayedRoot = () =>
+      observer.evaluate(() => document.querySelector('.folder-root')?.dataset.folderId);
+    await observer.poll(displayedRoot).toBe(fixture.root);
     await open(driver);
     for (const id of [fixture.other, fixture.root, fixture.other, fixture.root]) {
       await ui.select('#bookmark-folder', id);
@@ -246,7 +292,18 @@ await runSharedScenario(
         ),
       ).toBe(id);
     }
+    await observer.poll(displayedRoot).toBe(fixture.root);
     await evaluate(rapidSourceChanges, fixture);
+    await poll(() => evaluate(() => window.rootWrites)).toEqual([
+      fixture.other,
+      fixture.root,
+      fixture.other,
+      fixture.root,
+    ]);
+    await observer.evaluate(async () => {
+      await navigator.locks.request('speed-dial-data', () => {});
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
     await ui.value('#bookmark-folder', fixture.root);
     await poll(() =>
       evaluate(
@@ -257,6 +314,8 @@ await runSharedScenario(
     assert.equal(await ui.node('.page-background', (e) => e.style.backgroundImage), background);
     assert.deepEqual(await evaluate(() => window.mutations), []);
     await checkErrors();
+    await observer.poll(displayedRoot).toBe(fixture.root);
+    await observer.close();
     caseDone('background-and-source-stability');
     await ui.visible(browser === 'chrome' ? '[data-icon=circle-x]' : '[data-icon=circle-help]');
     await ui.text(

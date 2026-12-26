@@ -256,10 +256,12 @@ export function useDial(
     if (message?.background || update === 'updated') backgroundState.invalidate();
     schedule(!message?.assets);
   });
-  const unwatchRoot = source.watchRoot(async (id) => {
-    if (disposed || id === source.rootId) return;
+  const unwatchRoot = source.watchRoot(async () => {
+    if (disposed) return;
     try {
       const changed = await withDataLock(async () => {
+        // A sequence A → B → A can arrive while an earlier reader waits for this lock.
+        const id = await source.storedRoot();
         if (disposed || id === source.rootId) return false;
         generation++;
         await source.adoptRoot(id);
