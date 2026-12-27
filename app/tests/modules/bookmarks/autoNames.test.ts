@@ -87,6 +87,72 @@ it('preserves a newer ticket when a pending native update fails', async () => {
   ).rejects.toThrow('Update refused');
   expect(await module.actions.autoNameTicket(id)).toEqual(newer);
 });
+it('retries a captured title after a rejected native write without losing its ticket', async () => {
+  const url = 'https://auto.invalid/';
+  const id = await module.actions.add({ url, title: '' });
+  const ticket = await module.actions.autoNameTicket(id);
+  vi.spyOn(api, 'update').mockRejectedValueOnce(new Error('Update refused'));
+  await expect(module.actions.applyCapturedTitle(id, url, 'First', ticket)).rejects.toThrow(
+    'Update refused',
+  );
+  expect(await module.actions.autoNameTicket(id)).toEqual(ticket);
+  expect((await module.source.node(id)).title).toBe('auto.invalid');
+  await module.actions.applyCapturedTitle(
+    id,
+    url,
+    'Second',
+    await module.actions.autoNameTicket(id),
+  );
+  expect((await module.source.node(id)).title).toBe('Second');
+  expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+});
+it.each(['success', 'failure'])(
+  'keeps a newer ticket during captured title write (%s)',
+  async (outcome) => {
+    const url = 'https://auto.invalid/';
+    const id = await module.actions.add({ url, title: '' });
+    const ticket = await module.actions.autoNameTicket(id);
+    const newer = { bookmarkId: id, url, token: crypto.randomUUID() };
+    const update = api.update.bind(api);
+    vi.spyOn(api, 'update').mockImplementationOnce(async (key, change) => {
+      await db.autoNames.put(newer);
+      if (outcome === 'failure') throw new Error('Update refused');
+      return update(key, change);
+    });
+    const capture = module.actions.applyCapturedTitle(id, url, 'First', ticket);
+    if (outcome === 'failure') await expect(capture).rejects.toThrow('Update refused');
+    else await capture;
+    expect(await module.actions.autoNameTicket(id)).toEqual(newer);
+  },
+);
+it.each(['title', 'url', 'remove'])(
+  'does not restore an invalidated ticket when a capture fails during a native %s change',
+  async (change) => {
+    const url = 'https://auto.invalid/';
+    const id = await module.actions.add({ url, title: '' });
+    const ticket = await module.actions.autoNameTicket(id);
+    const store = new AutoNameStore(db);
+    const update = api.update.bind(api);
+    vi.spyOn(api, 'update').mockImplementationOnce(async () => {
+      if (change === 'remove') {
+        await api.remove(id);
+        await store.delete(id);
+      } else {
+        const patch =
+          change === 'title' ? { title: 'Manual' } : { url: 'https://changed.invalid/' };
+        await update(id, patch);
+        await store.invalidate(id, patch);
+      }
+      throw new Error('Native change');
+    });
+    await expect(module.actions.applyCapturedTitle(id, url, 'First', ticket)).rejects.toThrow(
+      'Native change',
+    );
+    expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+    await module.actions.applyCapturedTitle(id, url, 'Stale', ticket);
+    expect(api.update).toHaveBeenCalledTimes(1);
+  },
+);
 it('commits an explicit domain name only after a successful move', async () => {
   const url = 'https://auto.invalid/';
   const folder = await api.create({ parentId: 'other', title: 'Work' });
@@ -123,13 +189,16 @@ it.each(['edit', 'capture'])(
     const url = 'https://audit.invalid/';
     const id = await module.actions.add({ url, title: '' });
     const ticket = await module.actions.autoNameTicket(id);
-    const original = AutoNameStore.prototype.delete;
-    const pending = vi
-      .spyOn(AutoNameStore.prototype, 'delete')
-      .mockImplementationOnce(async function (this: AutoNameStore, key) {
-        await original.call(this, key);
+    const original = AutoNameStore.prototype.get;
+    const pending = vi.spyOn(AutoNameStore.prototype, 'get').mockImplementationOnce(function (
+      this: AutoNameStore,
+      key,
+    ) {
+      return original.call(this, key).then(async (marker) => {
         await api.update(id, { title: 'External' });
+        return marker;
       });
+    });
     try {
       if (mode === 'edit')
         await expect(module.actions.edit({ id, url, title: 'Draft' })).rejects.toBeInstanceOf(

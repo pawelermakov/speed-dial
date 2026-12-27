@@ -152,7 +152,7 @@ export class BookmarkActions implements IBookmarkActions {
         latest.title === before.title
           ? marker
           : undefined;
-      await this.ports.metadata.rollback(id, pendingToken, previous).catch(() => {});
+      await this.ports.metadata.replaceIfCurrent(id, pendingToken, previous).catch(() => {});
       throw error;
     }
     if (parentId && parentId !== before.parentId) {
@@ -205,8 +205,6 @@ export class BookmarkActions implements IBookmarkActions {
     )
       return;
     await this.ports.lock(async () => {
-      const marker = await this.autoNameTicket(id);
-      if (marker?.token !== ticket.token || marker.url !== url) return;
       let node: BookmarkNode;
       try {
         node = await this.ports.source.bookmark(id);
@@ -214,10 +212,17 @@ export class BookmarkActions implements IBookmarkActions {
         return;
       }
       if (node.url !== url || node.title !== new URL(url).hostname) return;
-      await this.ports.metadata.delete(id);
+      const marker = await this.autoNameTicket(id);
+      if (marker?.token !== ticket.token || marker.url !== url) return;
       const latest = await this.ports.source.node(id);
-      if (latest.unmodifiable || !matchesBookmark(latest, node)) return;
+      if (latest.url !== url || latest.title !== node.title) {
+        await this.ports.metadata.replaceIfCurrent(id, ticket.token);
+        return;
+      }
+      if (latest.unmodifiable || latest.parentId !== node.parentId) return;
+      // A failed native write must leave the ticket available for a later capture.
       await this.ports.api.update(id, { title });
+      await this.ports.metadata.replaceIfCurrent(id, ticket.token);
     });
   }
   cache: IBookmarkActions['cache'] = (id, url, resource, source, expected) =>

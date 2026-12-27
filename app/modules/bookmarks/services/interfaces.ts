@@ -63,7 +63,11 @@ export interface AssetsPort {
 export interface AutoNamesPort {
   get(id: string): Promise<AutoNameTicket | undefined>;
   put(value: AutoNameTicket): Promise<void>;
-  rollback(id: string, token: string | undefined, previous?: AutoNameTicket): Promise<void>;
+  replaceIfCurrent(
+    id: string,
+    token: string | undefined,
+    replacement?: AutoNameTicket,
+  ): Promise<void>;
   delete(id: string): Promise<void>;
   clear(): Promise<void>;
   invalidate(id: string, change: { url?: string; title?: string }): Promise<void>;
@@ -175,7 +179,7 @@ export interface BookmarkActionsDependencies {
   source: BookmarkSourcePort;
   api: BookmarksPort;
   assets: Pick<AssetsPort, 'put' | 'remove'>;
-  metadata: Pick<AutoNamesPort, 'get' | 'put' | 'delete' | 'rollback'>;
+  metadata: Pick<AutoNamesPort, 'get' | 'put' | 'delete' | 'replaceIfCurrent'>;
   presentation: BookmarkPresentation;
   normalizeUrl(input: unknown): string;
   lock: DataLock;

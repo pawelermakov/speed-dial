@@ -9,11 +9,11 @@ export class AutoNameStore implements AutoNamesPort {
   async put(value: AutoNameTicket) {
     await this.db.autoNames.put(value);
   }
-  async rollback(id: string, token: string | undefined, previous?: AutoNameTicket) {
+  async replaceIfCurrent(id: string, token: string | undefined, replacement?: AutoNameTicket) {
     await this.db.transaction('rw', this.db.autoNames, async () => {
       // A later edit or a native change may already have replaced the pending ticket.
       if ((await this.db.autoNames.get(id))?.token !== token) return;
-      if (previous) await this.db.autoNames.put(previous);
+      if (replacement) await this.db.autoNames.put(replacement);
       else await this.db.autoNames.delete(id);
     });
   }
