@@ -616,6 +616,38 @@ describe('browser bookmarks source', () => {
       ),
     ).rejects.toThrow();
   });
+  it.each(['bookmark', 'folder'])(
+    'uses one native move for a long %s drag in either direction',
+    async (kind) => {
+      await setup();
+      const parentId = fixture.bookmarks.source.rootId!;
+      const ids: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        const row = await api.create({
+          parentId,
+          title: String(i),
+          ...(kind === 'bookmark' ? { url: 'https://example.com/' + i } : {}),
+        });
+        ids.push(row.id);
+      }
+      const actions = fixture.bookmarks.actions;
+      const reorder = (next: string[], before: string[]) =>
+        kind === 'folder' ? actions.reorderFolders(next, before) : actions.reorder(next, before);
+      const order = async () => (await api.getChildren(parentId)).map((row) => row.id);
+      const move = vi.spyOn(api, 'move');
+      const forward = [...ids.slice(1), ids[0]!];
+      await reorder(forward, ids);
+      expect(move).toHaveBeenCalledExactlyOnceWith(ids[0], { parentId, index: 59 });
+      expect(await order()).toEqual(forward);
+      move.mockClear();
+      await reorder(ids, forward);
+      expect(move).toHaveBeenCalledExactlyOnceWith(ids[0], { parentId, index: 0 });
+      move.mockClear().mockRejectedValueOnce(new Error('Move refused'));
+      await expect(reorder(forward, ids)).rejects.toThrow('Move refused');
+      expect(move).toHaveBeenCalledTimes(1);
+      expect(await order()).toEqual(ids);
+    },
+  );
   it('reorders beginning/middle/end and rejects changed lists; failure leaves actual order', async () => {
     await setup();
     const ids = [await add(), await add('https://b.example'), await add('https://c.example')];

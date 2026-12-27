@@ -49,6 +49,18 @@ function sameTree(node: BookmarkNode, expected: BookmarkNode): boolean {
     children.every((child, index) => sameTree(child, previous[index]!))
   );
 }
+// The left-to-right pass already handles backward drags in one move. For a
+// forward drag, simulate moving the source once, including all hidden slots.
+function forwardInsertion(current: string[], desired: string[]) {
+  const from = current.findIndex((id, index) => id !== desired[index]);
+  if (from < 0) return;
+  const id = current[from]!;
+  const to = desired.indexOf(id);
+  const result = current.slice();
+  result.splice(from, 1);
+  result.splice(to, 0, id);
+  return result.every((item, index) => item === desired[index]) ? id : undefined;
+}
 export class BookmarkActions implements IBookmarkActions {
   constructor(private readonly ports: BookmarkActionsDependencies) {}
   private async destination(id?: string, expected?: EditBookmarkInput['expectedParent']) {
@@ -294,31 +306,33 @@ export class BookmarkActions implements IBookmarkActions {
       folders ? isFolder(node) && !node.unmodifiable : isBookmark(node),
     );
     const order = nodes.map((node) => node.id);
+    const movable = new Set(order);
     if (
       new Set(ids).size !== ids.length ||
       ids.length !== order.length ||
-      order.some((id) => !ids.includes(id)) ||
+      ids.some((id) => !movable.has(id)) ||
       (expected && expected.join() !== order.join())
     )
       throw this.ports.presentation.error(message('bookmarks.errors.list_changed_before_drop'));
     let cursor = 0;
-    const desired = original.map((node) => (order.includes(node.id) ? ids[cursor++]! : node.id));
+    const desired = original.map((node) => (movable.has(node.id) ? ids[cursor++]! : node.id));
     const current = original.map((node) => node.id);
+    const initial = new Map(original.map((node) => [node.id, node]));
+    const forward = forwardInsertion(current, desired);
     for (let i = 0; i < desired.length; i++) {
       while (current[i] !== desired[i]) {
+        await this.ports.source.parent(parentId);
         const actual = await this.ports.api.getChildren(parentId);
         if (
           this.ports.source.rootId !== sourceRoot ||
           actual.map((node) => node.id).join() !== current.join() ||
           actual.some(
             (node) =>
-              node.url !== original.find((row) => row.id === node.id)?.url ||
-              node.title !== original.find((row) => row.id === node.id)?.title,
+              node.url !== initial.get(node.id)?.url || node.title !== initial.get(node.id)?.title,
           )
         )
           throw this.ports.presentation.error(message('bookmarks.errors.list_changed_before_drop'));
-        await this.ports.source.parent(parentId);
-        const id = order.includes(desired[i]!) ? desired[i]! : current[i]!;
+        const id = forward ?? (movable.has(desired[i]!) ? desired[i]! : current[i]!);
         const target = desired[i] === id ? i : desired.indexOf(id);
         // Chromium counts the destination before removing the source; Firefox
         // and the test port count its final position in the resulting children.
