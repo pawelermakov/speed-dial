@@ -5,7 +5,7 @@ import type {
 } from './interfaces';
 import { message } from '../../../common/i18n/messages';
 import { errorMessage } from '../../../common/i18n/errors';
-import type { AutoNameTicket, BookmarkNode, FolderIdentity } from '../entities/models';
+import type { AutoNameTicket, BookmarkNode } from '../entities/models';
 import { isBookmark, isFolder, matchesFolder } from '../helpers/folders';
 
 function matchesBookmark(
@@ -36,8 +36,8 @@ function sameTree(node: BookmarkNode, expected: BookmarkNode): boolean {
 }
 export class BookmarkActions implements IBookmarkActions {
   constructor(private readonly ports: BookmarkActionsDependencies) {}
-  private async destination(id?: string, expected?: FolderIdentity) {
-    const parent = await this.ports.source.parent(id);
+  private async destination(id?: string, expected?: EditBookmarkInput['expectedParent']) {
+    const parent = await this.ports.source.parent(id, expected?.folders);
     if (expected && !matchesFolder(parent, expected))
       throw this.ports.presentation.error(message('folders.errors.destination_changed'));
     return parent;

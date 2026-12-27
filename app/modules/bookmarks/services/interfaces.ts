@@ -82,7 +82,7 @@ export interface BookmarkSourcePort {
   activeId: string | null;
   node(id: string): Promise<BookmarkNode>;
   bookmark(id: string): Promise<BookmarkNode>;
-  parent(id?: string | null): Promise<BookmarkNode>;
+  parent(id?: string | null, originalFolders?: BookmarkNode[]): Promise<BookmarkNode>;
   rootNode(): Promise<BookmarkNode>;
 }
 
@@ -104,6 +104,7 @@ export interface CaptureCompletion {
 }
 
 export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort {
+  destinations(): Promise<BookmarkNode[]>;
   nodes(ids: string[]): Promise<Map<string, BookmarkNode>>;
   watchRoot(callback: (id: string | null) => void | Promise<void>): () => void;
   clearSourceNotice(): void;
@@ -116,12 +117,13 @@ export interface IBookmarksSource extends BookmarkSourcePort, BookmarkSearchPort
   initialize(): Promise<void>;
   prepareRead(): (choices: FolderChoice[]) => Promise<BookmarksView>;
 }
+type ExpectedDestination = FolderIdentity & { folders?: BookmarkNode[] };
 export interface IBookmarkActions {
   add(input: {
     url: string;
     title: string;
     parentId?: string;
-    expectedParent?: FolderIdentity;
+    expectedParent?: ExpectedDestination;
   }): Promise<string>;
   edit(input: EditBookmarkInput): Promise<boolean | PartialBookmarkEdit>;
   autoNameTicket(id: string): Promise<AutoNameTicket | undefined>;
@@ -157,7 +159,7 @@ export interface IBookmarkActions {
 }
 export interface EditBookmarkInput {
   id: string;
-  expectedParent?: FolderIdentity;
+  expectedParent?: ExpectedDestination;
   url: string;
   title: string;
   parentId?: string;

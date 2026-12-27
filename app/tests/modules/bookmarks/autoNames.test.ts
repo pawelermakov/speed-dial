@@ -47,6 +47,33 @@ it('refuses to create or update in a renamed destination before modifying the bo
   expect(await module.source.node(before.id)).toMatchObject(before);
   expect(await api.getChildren(target.id)).toEqual([]);
 });
+it.each(['add', 'remove', 'reorder'])(
+  'rejects a reassigned destination label after sibling %s without touching the draft bookmark',
+  async (change) => {
+    const first = await api.create({ parentId: 'other', title: 'Work' });
+    const second = await api.create({ parentId: 'other', title: 'Work' });
+    const url = 'https://draft.invalid/';
+    const id = await module.actions.add({ title: 'Original', url });
+    const folders = await module.source.destinations();
+    const draft = {
+      parentId: second.id,
+      expectedParent: { ...second, folders },
+      title: 'Draft',
+      url,
+    };
+    if (change === 'add') await api.create({ parentId: 'other', title: 'Work (2)' });
+    else if (change === 'remove') await api.remove(first.id);
+    else await api.move(second.id, { index: 0 });
+    await expect(module.actions.add(draft)).rejects.toBeInstanceOf(LocalizedError);
+    await expect(module.actions.edit({ id, ...draft })).rejects.toBeInstanceOf(LocalizedError);
+    expect(await module.source.node(id)).toMatchObject({ title: 'Original', parentId: 'other' });
+    expect(await api.getChildren(second.id)).toEqual([]);
+    draft.expectedParent.folders = await module.source.destinations();
+    await api.create({ parentId: 'other', title: 'Unrelated' });
+    await module.actions.edit({ id, ...draft });
+    expect(await module.source.node(id)).toMatchObject({ title: 'Draft', parentId: second.id });
+  },
+);
 it('preserves a newer ticket when a pending native update fails', async () => {
   const url = 'https://auto.invalid/';
   const id = await module.actions.add({ url, title: '' });

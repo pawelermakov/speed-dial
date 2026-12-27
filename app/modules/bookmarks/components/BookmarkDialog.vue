@@ -5,7 +5,8 @@ import SelectChevron from '../../../common/components/SelectChevron.vue';
 import { ui } from '../../../common/ui/controls';
 import { computed, ref, watch } from 'vue';
 import { normalizeBookmarkUrl } from '../helpers/url';
-import type { Bookmark, Folder } from '../entities/models';
+import type { Bookmark, BookmarkNode } from '../entities/models';
+import { destinationOptions } from '../helpers/folders';
 import SwitchControl from '../../../common/components/SwitchControl.vue';
 import ModalDialog from '../../../common/components/ModalDialog.vue';
 import InfoTooltip from '../../../common/components/InfoTooltip.vue';
@@ -13,7 +14,7 @@ const { t: $t, formatMessage } = useUiI18n();
 
 const props = defineProps<{
   bookmark?: Bookmark;
-  folders: Folder[];
+  folders: BookmarkNode[];
   activeId?: string | null;
   busy: boolean;
   error: MessageText;
@@ -41,6 +42,8 @@ const parentId = ref(
       ? props.activeId!
       : props.folders[0]?.id),
 );
+// Translate the original snapshot without replacing the selection or its conflict guard.
+const folderOptions = computed(() => destinationOptions(props.folders, $t));
 watch(
   () => props.folders,
   () => {
@@ -116,7 +119,7 @@ function submit() {
             :aria-describedby="folderError ? 'bookmark-folder-error' : undefined"
           >
             <option v-if="!parentId" disabled value="">{{ $t('bookmarks.fields.folder') }}</option>
-            <option v-for="folder in folders" :key="folder.id" :value="folder.id">
+            <option v-for="folder in folderOptions" :key="folder.id" :value="folder.id">
               {{ folder.title }}
             </option></select
           ><SelectChevron />

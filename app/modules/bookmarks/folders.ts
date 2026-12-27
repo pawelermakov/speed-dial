@@ -1,7 +1,6 @@
 // Public pure folder rules; callers supply their display translator.
 export {
   folderChoices,
-  childFolderLabels,
   defaultFolderId,
   folderOptionLabels,
   folderTrail,

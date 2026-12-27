@@ -20,6 +20,23 @@ export const firefoxTypes: Record<string, string> = {
 function folderDisplayName(name: string, translate: BookmarkPresentation['translate']) {
   return name.trim().replace(/\s+/g, ' ') || translate('folders.display.unnamed');
 }
+export function folderTitle(
+  node: Pick<BookmarkNode, 'title' | 'folderType'>,
+  translate: BookmarkPresentation['translate'],
+) {
+  switch (node.folderType) {
+    case 'bookmarks-bar':
+      return translate('folders.system.toolbar');
+    case 'other':
+      return translate('folders.system.other');
+    case 'mobile':
+      return translate('folders.system.mobile');
+    case 'menu':
+      return translate('folders.system.menu');
+    default:
+      return folderDisplayName(node.title, translate);
+  }
+}
 // Tabs and bookmark destinations must resolve collisions in the same order.
 export function childFolderLabels(
   rootTitle: string,
@@ -38,22 +55,25 @@ export function childFolderLabels(
     [rootTitle],
   );
 }
+export function destinationOptions(
+  folders: BookmarkNode[],
+  translate: BookmarkPresentation['translate'],
+) {
+  const [root, ...children] = folders;
+  if (!root) return [];
+  const title = folderTitle(root, translate);
+  return [
+    { id: root.id, title },
+    ...childFolderLabels(title, children, translate).map(({ node, label }) => ({
+      id: node.id,
+      title: label,
+    })),
+  ];
+}
 export function folderChoices(
   tree: BookmarkNode[],
   translate: BookmarkPresentation['translate'],
 ): FolderChoice[] {
-  const systemLabels: Record<string, string> = {
-    get 'bookmarks-bar'() {
-      return translate('folders.system.toolbar');
-    },
-    get other() {
-      return translate('folders.system.other');
-    },
-    get mobile() {
-      return translate('folders.system.mobile');
-    },
-  };
-
   const result: FolderChoice[] = [];
   const roots = new Set(tree.map((node) => node.id));
   const stack = tree
@@ -69,12 +89,8 @@ export function folderChoices(
     const firefoxType =
       standard && node.parentId === 'root________' ? firefoxTypes[node.id] : undefined;
     const folderType = node.folderType || firefoxType;
-    const name = folderType
-      ? (systemLabels[folderType] ??
-        (folderType === 'menu' ? translate('folders.system.menu') : node.title))
-      : node.title;
     // Native option labels collapse whitespace. Disambiguate what users see.
-    const title = folderDisplayName(name, translate);
+    const title = folderTitle({ title: node.title, folderType }, translate);
     const location =
       standard && node.syncing !== undefined
         ? node.syncing

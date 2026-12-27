@@ -320,6 +320,22 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
     ),
     ['Work', 'Work (3)', 'Work (2)', 'Без названия', 'Без названия (2)'],
   );
+  // A literal sibling can take a generated label while the form stays open.
+  await exec(`const f=document.querySelector('#bookmark-folder'), input=document.querySelector('#bookmark-title');
+    f.value=targets[1];f.dispatchEvent(new Event('change',{bubbles:true}));
+    input.value='Unsaved';input.dispatchEvent(new Event('input',{bubbles:true}));
+    window.literal=(await api.bookmarks.create({parentId:parityRoot,title:'Work (3)'})).id;
+    input.form.requestSubmit();`);
+  await until(`return !!document.querySelector('#bookmark-folder-error') &&
+    document.querySelector('#bookmark-folder').value==="" &&
+    !document.querySelector('#bookmark-folder').disabled;`);
+  assert.deepEqual(
+    await exec(`const n=(await api.bookmarks.get(editIds[0]))[0];
+    const option=[...document.querySelector('#bookmark-folder').options].find(o=>o.label==='Work (3)');
+    return [n.title,n.parentId===parityRoot,option.value===literal,document.querySelector('#bookmark-title').value]`),
+    ['Original A', true, true, 'Unsaved'],
+  );
+  await exec('await api.bookmarks.remove(literal);');
   await exec(`const select=document.querySelector("#bookmark-folder"), input=document.querySelector("#bookmark-title");
     select.value=targets[0];select.dispatchEvent(new Event("change",{bubbles:true}));
     input.value="New title";input.dispatchEvent(new Event("input",{bubbles:true}));
@@ -369,9 +385,47 @@ async function check(name, { exec, until, key, resize, shot, hover, caseDone }) 
     select.dispatchEvent(new Event('change',{bubbles:true}));`,
     tabs[0][1],
   );
+  // Changing language in a peer must relabel the open form without clearing its draft.
+  await exec(`const input=document.querySelector('#bookmark-title');
+    input.value='Peer draft';input.dispatchEvent(new Event('input',{bubbles:true}));
+    window.peer=await api.tabs.create({url:api.runtime.getURL('newtab.html'),active:false});`);
+  await until(`return api.extension.getViews({type:'tab'}).some(view=>view!==window&&
+    view.document.querySelector('.settings-trigger')?.disabled===false);`);
+  await exec(`window.peerView=api.extension.getViews({type:'tab'}).find(view=>view!==window&&
+    view.document.querySelector('.settings-trigger')?.disabled===false);
+    peerView.document.querySelector('.settings-trigger').click();`);
+  await until('return !!peerView.document.querySelector("#interface-language");');
+  for (const [language, suffix] of [
+    ['es', 'carpeta'],
+    ['en', 'folder'],
+  ]) {
+    await exec(
+      `const select=peerView.document.querySelector('#interface-language');
+      select.value=arguments[0];select.dispatchEvent(new peerView.Event('change',{bubbles:true}));`,
+      language,
+    );
+    await until(
+      `return document.querySelector('.folder-tab').title==='Confirmation test (${suffix})';`,
+    );
+    assert.deepEqual(
+      await exec(`const select=document.querySelector('#bookmark-folder');
+        return [select.value,document.querySelector('#bookmark-title').value,
+          [...select.options].slice(1).every((o,i)=>{const tab=document.querySelectorAll('.folder-tab')[i];
+            return o.value===tab.dataset.folderId&&o.label===tab.title})];`),
+      [tabs[0][0], 'Peer draft', true],
+    );
+  }
+  await exec(`await api.tabs.remove(peer.id);
+    const select=document.querySelector('#bookmark-folder');
+    select.value=[...select.options].find(o=>o.label==='Confirmation test (папка)').value;
+    select.dispatchEvent(new Event('change',{bubbles:true}));`);
   await exec('document.querySelector("#bookmark-title").form.requestSubmit();');
   await until('return !document.querySelector("dialog");');
-  assert.equal(await exec('return (await api.bookmarks.get(editIds[1]))[0].parentId;'), tabs[0][0]);
+  assert.deepEqual(
+    await exec(`const n=(await api.bookmarks.get(editIds[1]))[0];
+      return [n.title,n.parentId];`),
+    ['Peer draft', tabs.at(-2)[0]],
+  );
   assert.deepEqual(await exec('return errors;'), []);
   caseDone('confirmation-actions-and-artifacts');
   console.log(

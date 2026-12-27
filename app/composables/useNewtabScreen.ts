@@ -41,7 +41,6 @@ export function useNewtabScreen() {
   const editorVersion = ref(0);
   const bookmarks = useBookmarkActions({
     editorVersion,
-    translate: services.translations.t,
     source: bookmarkModule.source,
     bookmarkActions: bookmarkModule.actions,
     loadCapture: bookmarkModule.capture,

@@ -149,10 +149,8 @@ describe('browser event refresh lifecycle', () => {
     const add = vi.fn(async () => 'new-id');
     const workflow = useBookmarkActions({
       ...dial,
-      translate: testTranslations.t,
       source: {
-        rootNode: async () => parent,
-        choices: async () => [],
+        destinations: async () => [parent],
         bookmark: async () => parent,
         parent: async () => parent,
       },

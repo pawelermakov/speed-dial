@@ -9,6 +9,7 @@ import {
   folderChoices,
   defaultFolderId,
   childFolderLabels,
+  destinationOptions,
 } from '../helpers/folders';
 export class BookmarksSource implements IBookmarksSource {
   rootId: string | null = null;
@@ -42,7 +43,9 @@ export class BookmarksSource implements IBookmarksSource {
     return new Map((await this.bookmarks.get(ids)).map((node) => [node.id, node]));
   }
   async folder(id: string) {
-    const choices = await this.choices();
+    return this.checkedFolder(id, await this.choices());
+  }
+  private checkedFolder(id: string, choices: FolderChoice[]) {
     if (!choices.some((choice) => choice.id === id))
       throw this.presentation.error(message('bookmarks.source.unavailable_choose_another'));
     return this.node(id);
@@ -76,12 +79,39 @@ export class BookmarksSource implements IBookmarksSource {
     this.rootId = await this.root.getValue();
     this.activeId = null;
   }
-  async rootNode() {
+  private async readRoot() {
     if (!this.rootId) throw this.presentation.error(message('bookmarks.source.choose_in_settings'));
-    return this.folder(this.rootId);
+    const id = this.rootId;
+    const choices = await this.choices();
+    const root = await this.checkedFolder(id, choices);
+    return { root, choices };
   }
-  async parent(id = this.activeId ?? this.rootId) {
-    const root = await this.rootNode();
+  async rootNode() {
+    return (await this.readRoot()).root;
+  }
+  private destinationFolders(root: BookmarkNode, choices: FolderChoice[]) {
+    const current = choices.find((row) => row.id === root.id)!;
+    return [
+      { ...current.native, folderType: current.folderType },
+      ...choices.filter((row) => row.native.parentId === root.id).map((row) => row.native),
+    ];
+  }
+  async destinations() {
+    const { root, choices } = await this.readRoot();
+    return this.destinationFolders(root, choices);
+  }
+  async parent(id = this.activeId ?? this.rootId, originalFolders?: BookmarkNode[]) {
+    const { root, choices } = await this.readRoot();
+    if (originalFolders) {
+      // Siblings can change the visible suffix without changing the selected node.
+      // Compare both snapshots in the same language, including after a peer locale change.
+      const label = (folders: BookmarkNode[]) =>
+        destinationOptions(folders, this.presentation.translate).find((option) => option.id === id)
+          ?.title;
+      const original = label(originalFolders);
+      if (original === undefined || original !== label(this.destinationFolders(root, choices)))
+        throw this.presentation.error(message('folders.errors.destination_changed'));
+    }
     if (id === root.id) return root;
     if (!id) throw this.presentation.error(message('folders.errors.none_selected'));
     const node = await this.node(id);
