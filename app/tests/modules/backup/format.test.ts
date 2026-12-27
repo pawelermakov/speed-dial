@@ -67,6 +67,16 @@ describe('complete backup contract', () => {
     );
     expect(() => parseImport(backup({ entries: [multiline] }))).toThrow();
   });
+  it.each([
+    ['chrome://settings', 'chrome://settings/'],
+    ['chrome://HISTORY?q=a#top', 'chrome://history/?q=a#top'],
+    ['chrome://settings/privacy?x=1#item', 'chrome://settings/privacy?x=1#item'],
+  ])('canonicalizes %s before matching or creating a native bookmark', async (url, expected) => {
+    const data = { entries: [{ title: 'Native', url }] };
+    const result = { entries: [{ title: 'Native', url: expected }] };
+    expect(parseImport(backup(data)).entries).toEqual(result.entries);
+    expect(parseImport(await serializeExport(data))).toEqual(result);
+  });
   it('preserves supported native URLs and lists unsupported bookmarks without dropping the folder', async () => {
     const children = [
       { title: 'Chrome', url: 'chrome://settings/' },

@@ -17,9 +17,16 @@ export function backupBookmarkUrl(value: unknown): string {
     const url = URL.parse(value);
     if (url && !url.username && !url.password && !url.port) {
       if (
-        (url.protocol === 'chrome:' &&
-          /^chrome:\/\//i.test(value) &&
-          chromiumPages.has(url.hostname.toLowerCase())) ||
+        url.protocol === 'chrome:' &&
+        /^chrome:\/\//i.test(value) &&
+        chromiumPages.has(url.hostname.toLowerCase())
+      ) {
+        // Match the form returned by bookmarks.create before looking for duplicates.
+        url.hostname = url.hostname.toLowerCase();
+        if (!url.pathname) url.pathname = '/';
+        return url.href;
+      }
+      if (
         (url.protocol === 'about:' && firefoxPages.has(url.pathname.toLowerCase())) ||
         (url.protocol === 'file:' && /^file:\/\/\/[^/]/i.test(value) && !url.hostname)
       )

@@ -33,12 +33,16 @@ describe('versioned append import validation', () => {
       parseImport(JSON.stringify({ version: 3, entries: [{ title: 'A', url }] })),
     ).toThrow();
   });
-  it.each(['file:///x', 'chrome://settings', 'about:config'])(
-    'preserves native backup URLs while retaining web-only form validation for %s',
-    (url) => {
+  it.each([
+    ['file:///x', 'file:///x'],
+    ['chrome://settings', 'chrome://settings/'],
+    ['about:config', 'about:config'],
+  ])(
+    'uses the browser form of native backup URLs while retaining web-only form validation for %s',
+    (url, expected) => {
       expect(() => normalizeUrl(url)).toThrow();
       const file = JSON.stringify({ version: 3, entries: [{ title: 'A', url }] });
-      expect(parseImport(file).entries).toEqual([{ title: 'A', url }]);
+      expect(parseImport(file).entries).toEqual([{ title: 'A', url: expected }]);
     },
   );
   it.each([
