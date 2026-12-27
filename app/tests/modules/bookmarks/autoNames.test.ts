@@ -74,6 +74,23 @@ it.each(['add', 'remove', 'reorder'])(
     expect(await module.source.node(id)).toMatchObject({ title: 'Draft', parentId: second.id });
   },
 );
+it('prunes only orphaned tickets from before the tree read', async () => {
+  const store = new AutoNameStore(db);
+  const put = (bookmarkId: string, token = bookmarkId) =>
+    store.put({ bookmarkId, token, url: 'https://example.com/' });
+  await Promise.all(['removed', 'live', 'edited'].map((id) => put(id)));
+  const previous = await store.tokens();
+  await put('created');
+  await put('edited', 'new');
+  await store.removeMissing(new Set(['live']), previous);
+  expect(await store.tokens()).toEqual(
+    new Map([
+      ['live', 'live'],
+      ['created', 'created'],
+      ['edited', 'new'],
+    ]),
+  );
+});
 it('preserves a newer ticket when a pending native update fails', async () => {
   const url = 'https://auto.invalid/';
   const id = await module.actions.add({ url, title: '' });

@@ -18,6 +18,10 @@ const state = vi.hoisted(() => {
     event,
     changed: event(),
     removed: event(),
+    installed: event(),
+    pruneNames: vi.fn(
+      async (_live: ReadonlySet<string>, _tokens: ReadonlyMap<string, string>) => {},
+    ),
     connected: event(),
     close: vi.fn(),
     stopSync: vi.fn(),
@@ -42,6 +46,7 @@ vi.mock('wxt/browser', () => ({
       getTree: state.getTree,
     },
     runtime: {
+      onInstalled: state.installed,
       id: 'self',
       getURL: (path: string) => 'extension://self' + path,
       onConnect: state.connected,
@@ -62,6 +67,12 @@ vi.mock('../../modules/bookmarks/adapters/api/browserCapture', () => ({
 }));
 vi.mock('../../modules/bookmarks/adapters/storage/autoNames', () => ({
   AutoNameStore: class {
+    tokens = async () =>
+      new Map([
+        ['gone', 'old'],
+        ['live', 'keep'],
+      ]);
+    removeMissing = state.pruneNames;
     invalidate = state.invalidate;
     delete = state.deleted;
   },
@@ -98,9 +109,28 @@ beforeEach(() => {
   state.deleted.mockClear();
   state.removeAsset.mockClear();
   state.removeMissing.mockClear();
+  state.pruneNames.mockClear();
 });
 afterEach(() => applications.splice(0).forEach((application) => application.dispose()));
 describe('background application lifecycle', () => {
+  it.each(['removed', 'update'])(
+    'reconciles missing name tickets on %s without descendant events',
+    async (event) => {
+      applications.push(createBackgroundApplication());
+      if (event === 'removed') state.removed.emit('folder', { node: { id: 'folder' } });
+      else state.installed.emit({ reason: 'update' });
+      await vi.waitFor(() =>
+        expect(state.pruneNames).toHaveBeenCalledWith(
+          new Set(['live']),
+          new Map([
+            ['gone', 'old'],
+            ['live', 'keep'],
+          ]),
+        ),
+      );
+      expect(state.removeMissing).toHaveBeenCalledTimes(event === 'removed' ? 1 : 0);
+    },
+  );
   it('cleans metadata and prunes cached assets after native tree removal', async () => {
     applications.push(createBackgroundApplication());
     state.removed.emit('folder', {
@@ -179,6 +209,7 @@ describe('background application lifecycle', () => {
     expect(active.onDisconnect.listeners.size).toBe(0);
     expect(state.changed.listeners.size).toBe(0);
     expect(state.removed.listeners.size).toBe(0);
+    expect(state.installed.listeners.size).toBe(0);
     expect(state.connected.listeners.size).toBe(0);
     expect(state.close).toHaveBeenCalledTimes(1);
     expect(state.stopSync).toHaveBeenCalledTimes(1);

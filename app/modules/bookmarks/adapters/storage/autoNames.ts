@@ -20,6 +20,21 @@ export class AutoNameStore implements AutoNamesPort {
   async delete(id: string) {
     await this.db.autoNames.delete(id);
   }
+  async tokens() {
+    return new Map(
+      (await this.db.autoNames.toArray()).map(({ bookmarkId, token }) => [bookmarkId, token]),
+    );
+  }
+  async removeMissing(liveIds: ReadonlySet<string>, previous: ReadonlyMap<string, string>) {
+    const missing = [...previous.keys()].filter((id) => !liveIds.has(id));
+    if (!missing.length) return;
+    // Never delete tickets created or replaced while reading the browser tree.
+    await this.db.autoNames
+      .where('bookmarkId')
+      .anyOf(missing)
+      .filter((row) => previous.get(row.bookmarkId) === row.token)
+      .delete();
+  }
   async clear() {
     await this.db.autoNames.clear();
   }

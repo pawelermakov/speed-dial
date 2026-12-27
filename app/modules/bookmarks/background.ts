@@ -35,13 +35,33 @@ export function New({
       if (!disposed && current?.url) await assets.remove(id, current.url);
     }).catch(() => {});
   };
+  // Firefox can omit descendants from a folder removal event. Share the tree
+  // read with image cleanup and reconcile old tickets once on extension update.
+  const prune = async (images: boolean) => {
+    const tokens = await autoNames.tokens().catch(() => new Map<string, string>());
+    if (disposed || (!images && !tokens.size)) return;
+    const tree = await browser.bookmarks.getTree();
+    if (disposed || !tree.length) return;
+    const liveIds = new Set<string>();
+    const visit = (item: (typeof tree)[number]) => {
+      if (item.url) liveIds.add(item.id);
+      item.children?.forEach(visit);
+    };
+    tree.forEach(visit);
+    await Promise.allSettled([
+      autoNames.removeMissing(liveIds, tokens),
+      images && assets.removeMissing(liveIds),
+    ]);
+  };
+  const installed: Parameters<typeof browser.runtime.onInstalled.addListener>[0] = ({ reason }) => {
+    if (reason === 'update') void lock(() => prune(false)).catch(() => {});
+  };
   const removed: Parameters<typeof browser.bookmarks.onRemoved.addListener>[0] = (_id, info) => {
     const clean = (node: typeof info.node) => {
       void autoNames.delete(node.id).catch(() => {});
       node.children?.forEach(clean);
     };
     clean(info.node);
-    // Some removals omit descendants from the event payload.
     void lock(async () => {
       if (disposed) return;
       const node = info.node;
@@ -49,15 +69,7 @@ export function New({
         await assets.remove(node.id);
         return;
       }
-      const tree = await browser.bookmarks.getTree();
-      if (disposed) return;
-      const liveIds = new Set<string>();
-      const visit = (item: typeof node) => {
-        if (item.url) liveIds.add(item.id);
-        item.children?.forEach(visit);
-      };
-      tree.forEach(visit);
-      await assets.removeMissing(liveIds);
+      await prune(true);
     }).catch(() => {});
   };
   const connected: Parameters<typeof browser.runtime.onConnect.addListener>[0] = (port) => {
@@ -119,6 +131,7 @@ export function New({
   };
   browser.bookmarks.onChanged.addListener(changed);
   browser.bookmarks.onRemoved.addListener(removed);
+  browser.runtime.onInstalled.addListener(installed);
   browser.runtime.onConnect.addListener(connected);
   return {
     dispose() {
@@ -126,6 +139,7 @@ export function New({
       disposed = true;
       browser.bookmarks.onChanged.removeListener(changed);
       browser.bookmarks.onRemoved.removeListener(removed);
+      browser.runtime.onInstalled.removeListener(installed);
       browser.runtime.onConnect.removeListener(connected);
       for (const disconnect of [...connections]) disconnect();
       capture.dispose();
