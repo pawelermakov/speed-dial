@@ -132,15 +132,19 @@ export function folderOptionLabels<T extends { path: string }>(
   reserved: string[] = [],
 ): Array<T & { label: string }> {
   const names = new Set(choices.map((row) => row.path)),
-    used = new Set(reserved);
+    used = new Set(reserved),
+    nextSuffix = new Map<string, number>();
   return choices.map((row) => {
-    let label = row.path,
-      index = 2;
+    const base = row.path;
+    let label = base;
     if (used.has(label)) {
+      // Taken labels never become available during this pass.
+      let index = nextSuffix.get(base) ?? 2;
       do {
-        label = row.path + ' (' + index + ')';
+        label = base + ' (' + index + ')';
         index++;
       } while (names.has(label) || used.has(label));
+      nextSuffix.set(base, index);
     }
     used.add(label);
     return { ...row, label };

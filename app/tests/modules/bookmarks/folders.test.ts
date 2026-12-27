@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { t } from '../../helpers/i18n';
 import { createTranslationContext } from '../../../common/i18n';
 import {
@@ -9,6 +9,31 @@ import {
 } from '../../../modules/bookmarks/helpers/folders';
 import type { BookmarkNode } from '../../../modules/bookmarks/entities/models';
 const folderChoices = (tree: BookmarkNode[]) => choices(tree, t);
+
+it('numbers duplicate folders without restarting the suffix search', () => {
+  const choices = Array.from({ length: 200 }, (_, i) => ({ path: i % 2 ? 'Home' : 'Work' }));
+  choices.push({ path: 'Work (2)' }, { path: 'Home (4)' });
+  // Bound lookups instead of relying on machine-specific timings.
+  const lookups = vi.spyOn(Set.prototype, 'has');
+  let labels: string[], count: number;
+  try {
+    labels = folderOptionLabels(choices, ['Work', 'Home (2)']).map((row) => row.label);
+    count = lookups.mock.calls.length;
+  } finally {
+    lookups.mockRestore();
+  }
+  expect(count).toBeLessThan(5 * choices.length);
+  expect(labels.slice(0, 6)).toEqual([
+    'Work (3)',
+    'Home',
+    'Work (4)',
+    'Home (3)',
+    'Work (5)',
+    'Home (5)',
+  ]);
+  expect(labels.slice(-4)).toEqual(['Work (102)', 'Home (102)', 'Work (2)', 'Home (4)']);
+  expect(new Set(labels).size).toBe(labels.length);
+});
 
 describe('bookmark source folders', () => {
   it.each([
