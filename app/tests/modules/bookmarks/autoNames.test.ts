@@ -266,6 +266,44 @@ it('retargets a confirmed automatic domain on URL edits but preserves user names
   });
   expect((await module.source.node(id)).title).toBe('My name');
 });
+it.each([
+  'Ошибка',
+  'Ошибка 503',
+  'ОШИБКА: временно недоступно',
+  'Error 503',
+  '503 Service Unavailable',
+  '503 Ошибка сервера',
+  'HTTP 503: Service Temporarily Unavailable',
+  '404 – Страница не найдена',
+  '502 Bad Gateway',
+  '404 Not Found | nginx',
+  '503 Servicio no disponible',
+])('ignores %s without giving up the next valid title', async (errorTitle) => {
+  const url = 'https://auto.invalid/';
+  const id = await module.actions.add({ url, title: '' });
+  const ticket = await module.actions.autoNameTicket(id);
+  await module.actions.applyCapturedTitle(id, url, errorTitle, ticket);
+  expect((await module.source.node(id)).title).toBe('auto.invalid');
+  expect(await module.actions.autoNameTicket(id)).toEqual(ticket);
+  await module.actions.applyCapturedTitle(id, url, 'Ошибками дело не ограничилось', ticket);
+  expect((await module.source.node(id)).title).toBe('Ошибками дело не ограничилось');
+  expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+});
+it.each(['500 лучших фильмов', '404 истории', '503 Ошибками дело не ограничилось'])(
+  'allows a genuine title starting with a number: %s',
+  async (title) => {
+    const url = 'https://example.com/';
+    const id = await module.actions.add({ url, title: '' });
+    await module.actions.applyCapturedTitle(
+      id,
+      url,
+      title,
+      await module.actions.autoNameTicket(id),
+    );
+    expect((await module.source.node(id)).title).toBe(title);
+    expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+  },
+);
 it('ignores unsuitable titles and external changes; persists provenance across module instances', async () => {
   const id = await module.actions.add({ url: 'example.com', title: '' });
   const peer = create();

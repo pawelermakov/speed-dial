@@ -8,6 +8,21 @@ import { errorMessage } from '../../../common/i18n/errors';
 import type { AutoNameTicket, BookmarkNode } from '../entities/models';
 import { isBookmark, isFolder, matchesFolder } from '../helpers/folders';
 
+function isErrorTitle(title: string) {
+  // A numeric prefix alone can be a legitimate title, e.g. "500 best films".
+  const status = /^(?:http(?:\/[\d.]+)?\s+)?[45]\d{2}(?:\s*[-–—:|]\s*|\s+)/i.exec(title);
+  const text = status ? title.slice(status[0].length) : title;
+  if (/^(?:error|ошибка)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(text)) return true;
+  if (!status) return false;
+  return (
+    /^(?:bad request|unauthorized|forbidden|(?:page )?not found|request timeout|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway timeout)\b/i.test(
+      text,
+    ) ||
+    /^(?:доступ запрещ[её]н|страница не найдена|внутренняя ошибка сервера|сервис (?:временно )?недоступен|servicio no disponible|página no encontrada)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(
+      text,
+    )
+  );
+}
 function matchesBookmark(
   node: BookmarkNode,
   expected?: Pick<BookmarkNode, 'url' | 'title' | 'parentId'>,
@@ -181,7 +196,8 @@ export class BookmarkActions implements IBookmarkActions {
       title.length > 4096 ||
       // eslint-disable-next-line no-control-regex -- Reject control characters in imported titles.
       /[\u0000-\u001f\u007f]/.test(title) ||
-      /^(about:|chrome:|edge:|moz-extension:|https?:\/\/|error\b|ошибка\b|access denied|just a moment|attention required)/i.test(
+      isErrorTitle(title) ||
+      /^(about:|chrome:|edge:|moz-extension:|https?:\/\/|access denied|just a moment|attention required)/i.test(
         title,
       ) ||
       title.toLowerCase().replace(/^www\./, '') ===
