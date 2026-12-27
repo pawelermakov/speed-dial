@@ -359,6 +359,11 @@ it.each([
   'Error 503',
   '503 Service Unavailable',
   '503 Ошибка сервера',
+  'HTTP 503',
+  'HTTP/1.1 404',
+  '504 Gateway Time-out',
+  'HTTP/2 504 Gateway Timeout',
+  '408 Request Time-out',
   'HTTP 503: Service Temporarily Unavailable',
   '404 – Страница не найдена',
   '502 Bad Gateway',
@@ -375,21 +380,19 @@ it.each([
   expect((await module.source.node(id)).title).toBe('Ошибками дело не ограничилось');
   expect(await module.actions.autoNameTicket(id)).toBeUndefined();
 });
-it.each(['500 лучших фильмов', '404 истории', '503 Ошибками дело не ограничилось'])(
-  'allows a genuine title starting with a number: %s',
-  async (title) => {
-    const url = 'https://example.com/';
-    const id = await module.actions.add({ url, title: '' });
-    await module.actions.applyCapturedTitle(
-      id,
-      url,
-      title,
-      await module.actions.autoNameTicket(id),
-    );
-    expect((await module.source.node(id)).title).toBe(title);
-    expect(await module.actions.autoNameTicket(id)).toBeUndefined();
-  },
-);
+it.each([
+  '500 лучших фильмов',
+  '404 истории',
+  '503 Ошибками дело не ограничилось',
+  '503',
+  'HTTP 503 handbook',
+])('allows a genuine title starting with a number: %s', async (title) => {
+  const url = 'https://example.com/';
+  const id = await module.actions.add({ url, title: '' });
+  await module.actions.applyCapturedTitle(id, url, title, await module.actions.autoNameTicket(id));
+  expect((await module.source.node(id)).title).toBe(title);
+  expect(await module.actions.autoNameTicket(id)).toBeUndefined();
+});
 it('ignores unsuitable titles and external changes; persists provenance across module instances', async () => {
   const id = await module.actions.add({ url: 'example.com', title: '' });
   const peer = create();

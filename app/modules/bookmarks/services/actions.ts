@@ -10,12 +10,13 @@ import { isBookmark, isFolder, matchesFolder } from '../helpers/folders';
 
 function isErrorTitle(title: string) {
   // A numeric prefix alone can be a legitimate title, e.g. "500 best films".
-  const status = /^(?:http(?:\/[\d.]+)?\s+)?[45]\d{2}(?:\s*[-–—:|]\s*|\s+)/i.exec(title);
+  const status = /^(http(?:\/[\d.]+)?\s+)?[45]\d{2}(?:\s*[-–—:|]\s*|\s+|$)/i.exec(title);
   const text = status ? title.slice(status[0].length) : title;
+  if (status?.[1] && !text) return true;
   if (/^(?:error|ошибка)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(text)) return true;
   if (!status) return false;
   return (
-    /^(?:bad request|unauthorized|forbidden|(?:page )?not found|request timeout|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway timeout)\b/i.test(
+    /^(?:bad request|unauthorized|forbidden|(?:page )?not found|request time-?out|too many requests|internal server error|bad gateway|service (?:temporarily )?unavailable|gateway time-?out)\b/i.test(
       text,
     ) ||
     /^(?:доступ запрещ[её]н|страница не найдена|внутренняя ошибка сервера|сервис (?:временно )?недоступен|servicio no disponible|página no encontrada)(?![\p{L}\p{M}\p{N}\p{Pc}])/iu.test(
