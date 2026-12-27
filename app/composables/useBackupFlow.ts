@@ -13,7 +13,7 @@ import type {
 import type { Settings } from '../modules/settings';
 import type { DialState } from './screenTypes';
 import type { DataLock } from '../common/infrastructure/browser/interfaces';
-import type { FolderIdentity, IBookmarksSource } from '../modules/bookmarks';
+import type { FolderChoice, IBookmarksSource } from '../modules/bookmarks';
 import type { Ref } from 'vue';
 
 export function useBackupFlow({
@@ -67,14 +67,14 @@ export function useBackupFlow({
     id: string,
     expected: Settings,
     selection: BackupSelection,
-    expectedPath?: FolderIdentity[],
+    preview?: FolderChoice[],
   ): Promise<ImportReport> {
     const syncScope = selection.settings && data.settings ? await captureSyncScope() : undefined;
     let report: ImportReport | undefined;
     if (
       !(await run(async () => {
         const service = await backup.service();
-        report = await service.importData(data, id, expected, selection, syncScope, expectedPath);
+        report = await service.importData(data, id, expected, selection, syncScope, preview);
       }, true))
     )
       throw new LocalizedError(notice.value || message('backup.import.errors.start_failed'));

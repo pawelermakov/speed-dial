@@ -970,7 +970,7 @@ describe('full backup resources and explicit destination', () => {
       await setup();
       const target = fixture.bookmarks.source.rootId!;
       const folder = await api.create({ parentId: target, title: 'Work' });
-      const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+      const preview = await fixture.bookmarks.source.choices();
       const create = api.create.bind(api);
       vi.spyOn(api, 'create').mockImplementationOnce(async (input) => {
         const item = await create(input);
@@ -989,7 +989,7 @@ describe('full backup resources and explicit destination', () => {
           undefined,
           undefined,
           undefined,
-          trail,
+          preview,
         );
       expect(await restore()).toMatchObject({
         bookmarks: 1,
@@ -1010,7 +1010,7 @@ describe('full backup resources and explicit destination', () => {
       const { source, actions } = fixture.bookmarks;
       const target = source.rootId!;
       const folder = await api.create({ parentId: target, title: 'Work' });
-      const path = folderTrail(await source.choices(), target);
+      const preview = await source.choices();
       const url = 'https://auto.invalid/';
       const favicon = new Blob(['icon'], { type: 'image/png' });
       const automatic = { title: 'auto.invalid', url, autoName: true as const, favicon };
@@ -1033,7 +1033,7 @@ describe('full backup resources and explicit destination', () => {
           undefined,
           undefined,
           undefined,
-          path,
+          preview,
         );
       const put = BookmarkAssetStore.prototype.put;
       const hook = vi
@@ -1082,7 +1082,7 @@ describe('full backup resources and explicit destination', () => {
       const old = new Blob(['old'], { type: 'image/png' });
       const favicon = new Blob(['new'], { type: 'image/png' });
       await db.tileAssets.put({ bookmarkId: id, url: row.url, favicon: old });
-      const path = folderTrail(await fixture.bookmarks.source.choices(), target);
+      const preview = await fixture.bookmarks.source.choices();
       const put = BookmarkAssetStore.prototype.put;
       const hook = vi
         .spyOn(BookmarkAssetStore.prototype, 'put')
@@ -1107,7 +1107,7 @@ describe('full backup resources and explicit destination', () => {
           undefined,
           undefined,
           undefined,
-          path,
+          preview,
         );
         if (mode === 'sibling')
           await expect(result).resolves.toMatchObject({ images: 1, warnings: [] });
@@ -1125,16 +1125,16 @@ describe('full backup resources and explicit destination', () => {
     let target = fixture.bookmarks.source.rootId!;
     for (let i = 0; i < 12; i++)
       target = (await api.create({ parentId: target, title: String(i) })).id;
-    const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+    const preview = await fixture.bookmarks.source.choices();
     const get = api.get.bind(api);
     const reads = vi
       .spyOn(api, 'get')
       .mockImplementation(async (ids) => (await get(ids)).reverse());
     const entries = ['One', 'Two'].map((title) => ({ title, url: 'https://import.invalid/' }));
     const restore = () =>
-      fixture.backup.importData({ entries }, target, undefined, undefined, undefined, trail);
+      fixture.backup.importData({ entries }, target, undefined, undefined, undefined, preview);
     expect(await restore()).toMatchObject({ bookmarks: 2 });
-    const ids = trail.map((row) => row.id);
+    const ids = folderTrail(preview, target).map((row) => row.id);
     expect(reads.mock.calls.filter(([id]) => Array.isArray(id))).toEqual([[ids], [ids], [ids]]);
     reads.mockImplementation(async (id) =>
       Array.isArray(id) ? (await get(id)).slice(1) : get(id),
@@ -1147,10 +1147,7 @@ describe('full backup resources and explicit destination', () => {
     const target = await api.create({ parentId: parent, title: 'Target' });
     const sibling = await api.create({ parentId: 'other', title: 'Sibling' });
     const choices = await fixture.bookmarks.source.choices();
-    const trail = folderTrail(
-      choices.map((row) => ({ ...row, path: 'Translated' })),
-      target.id,
-    );
+    const preview = choices.map((row) => ({ ...row, path: 'Translated' }));
     const restore = () =>
       fixture.backup.importData(
         { entries: [{ title: 'Imported', url: 'https://import.invalid/' }] },
@@ -1158,7 +1155,7 @@ describe('full backup resources and explicit destination', () => {
         undefined,
         undefined,
         undefined,
-        trail,
+        preview,
       );
     await api.update(parent, { title: 'Changed' });
     await expect(restore()).rejects.toThrowLocalized('Папка изменена');
@@ -1167,10 +1164,35 @@ describe('full backup resources and explicit destination', () => {
     await api.update(sibling.id, { title: 'Unrelated' });
     expect(await restore()).toMatchObject({ bookmarks: 1 });
   });
+  it.each(['add', 'remove', 'reorder'])(
+    'rejects a stale import label after sibling %s before writing',
+    async (mode) => {
+      await setup();
+      const parentId = fixture.bookmarks.source.rootId!;
+      const first = await api.create({ parentId, title: 'Work' });
+      const target = await api.create({ parentId, title: 'Work' });
+      const preview = await fixture.bookmarks.source.choices();
+      if (mode === 'add') await api.create({ parentId, title: 'Work (2)' });
+      if (mode === 'remove') await api.removeTree(first.id);
+      if (mode === 'reorder') await api.move(target.id, { parentId, index: 0 });
+      const data = {
+        entries: [{ title: 'Personal', url: 'https://personal.invalid/' }],
+        settings: { ...defaults, width: 71 },
+      };
+      const create = vi.spyOn(api, 'create');
+      const write = vi.spyOn(settingsPort, 'prepareWrite');
+      await expect(
+        fixture.backup.importData(data, target.id, undefined, undefined, undefined, preview),
+      ).rejects.toThrowLocalized('Выберите папку заново');
+      expect(create).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(await api.getChildren(target.id)).toEqual([]);
+    },
+  );
   it('stops before the next import write if a destination changes mid-batch', async () => {
     await setup();
     const target = fixture.bookmarks.source.rootId!;
-    const trail = folderTrail(await fixture.bookmarks.source.choices(), target);
+    const preview = await fixture.bookmarks.source.choices();
     const create = api.create.bind(api);
     vi.spyOn(api, 'create').mockImplementationOnce(async (input) => {
       const item = await create(input);
@@ -1186,7 +1208,7 @@ describe('full backup resources and explicit destination', () => {
       undefined,
       undefined,
       undefined,
-      trail,
+      preview,
     );
     expect(result).toMatchObject({
       bookmarks: 1,

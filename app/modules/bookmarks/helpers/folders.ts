@@ -70,6 +70,34 @@ export function destinationOptions(
     })),
   ];
 }
+function folderLocation(
+  standard: boolean,
+  syncing: boolean | undefined,
+  translate: BookmarkPresentation['translate'],
+) {
+  if (!standard || syncing === undefined) return '';
+  return syncing ? translate('folders.location.account') : translate('folders.location.local');
+}
+
+// Choices are in parent-first order. Rebuild the preview in the current locale
+// without changing which native folders were present when the file was opened.
+export function localizedFolderLabels(
+  choices: FolderChoice[],
+  translate: BookmarkPresentation['translate'],
+) {
+  const paths = new Map<string, string>();
+  return folderOptionLabels(
+    choices.map(({ id, native, folderType, standard, syncing }) => {
+      const name = folderTitle({ title: native.title, folderType }, translate);
+      const parent = native.parentId && paths.get(native.parentId);
+      const path = [parent, name + folderLocation(standard, syncing, translate)]
+        .filter(Boolean)
+        .join(' / ');
+      paths.set(id, path);
+      return { id, path };
+    }),
+  );
+}
 export function folderChoices(
   tree: BookmarkNode[],
   translate: BookmarkPresentation['translate'],
@@ -91,12 +119,7 @@ export function folderChoices(
     const folderType = node.folderType || firefoxType;
     // Native option labels collapse whitespace. Disambiguate what users see.
     const title = folderTitle({ title: node.title, folderType }, translate);
-    const location =
-      standard && node.syncing !== undefined
-        ? node.syncing
-          ? translate('folders.location.account')
-          : translate('folders.location.local')
-        : '';
+    const location = folderLocation(standard, node.syncing, translate);
     const next = technical ? '' : [path, title + location].filter(Boolean).join(' / ');
     if (!technical && selectable(node))
       result.push({

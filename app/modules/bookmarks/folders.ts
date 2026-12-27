@@ -3,6 +3,7 @@ export {
   folderChoices,
   defaultFolderId,
   folderOptionLabels,
+  localizedFolderLabels,
   folderTrail,
   matchesFolder,
   isFolder,

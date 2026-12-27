@@ -7,6 +7,7 @@ import {
   isBookmark,
   isFolder,
   folderChoices,
+  localizedFolderLabels,
   defaultFolderId,
   childFolderLabels,
   destinationOptions,
@@ -42,8 +43,18 @@ export class BookmarksSource implements IBookmarksSource {
   async nodes(ids: string[]) {
     return new Map((await this.bookmarks.get(ids)).map((node) => [node.id, node]));
   }
-  async folder(id: string) {
-    return this.checkedFolder(id, await this.choices());
+  async folder(id: string, preview?: FolderChoice[]) {
+    const choices = await this.choices();
+    if (preview) {
+      const option = (rows: FolderChoice[]) =>
+        localizedFolderLabels(rows, this.presentation.translate).find((row) => row.id === id);
+      const before = option(preview);
+      const now = option(choices);
+      // Detect suffix conflicts independently of the caller's native path checks.
+      if (!before || !now || (before.path === now.path && before.label !== now.label))
+        throw this.presentation.error(message('folders.errors.destination_changed'));
+    }
+    return this.checkedFolder(id, choices);
   }
   private checkedFolder(id: string, choices: FolderChoice[]) {
     if (!choices.some((choice) => choice.id === id))

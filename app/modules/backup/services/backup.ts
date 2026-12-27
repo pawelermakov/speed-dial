@@ -1,8 +1,8 @@
 import type { BackupPorts, IBackupService } from './interfaces';
 import { message } from '../../../common/i18n/messages';
 import { defaults, type Settings } from '../../settings';
-import type { BookmarkNode, FolderIdentity } from '../../bookmarks';
-import { isBookmark, isFolder, matchesFolder } from '../../bookmarks/folders';
+import type { BookmarkNode, FolderChoice, FolderIdentity } from '../../bookmarks';
+import { folderTrail, isBookmark, isFolder, matchesFolder } from '../../bookmarks/folders';
 import {
   allBackupSections,
   type BackupSelection,
@@ -113,7 +113,7 @@ export class BackupService implements IBackupService {
     expectedSettings?: Settings,
     selection: BackupSelection = allBackupSections,
     syncScope?: string | null,
-    expectedPath?: FolderIdentity[],
+    preview?: FolderChoice[],
   ): Promise<ImportReport> => {
     const settings = selection.settings ? data.settings : undefined;
     const background = selection.background ? data.background : undefined;
@@ -123,9 +123,11 @@ export class BackupService implements IBackupService {
     const includeBookmarks = selection.bookmarks && data.bookmarks !== false;
     const includeImages = selection.images;
     const target =
-      includeBookmarks || includeImages ? await this.ports.source.folder(destination) : undefined;
+      includeBookmarks || includeImages
+        ? await this.ports.source.folder(destination, preview)
+        : undefined;
     const report: ImportReport = { bookmarks: 0, folders: 0, images: 0, warnings: [] };
-    const path = expectedPath ?? (target ? [target] : []);
+    const path = preview ? folderTrail(preview, destination) : target ? [target] : [];
     const pathIds = path.map((folder) => folder.id);
     const checkBookmark = (
       node: BookmarkNode | undefined,
@@ -173,7 +175,7 @@ export class BackupService implements IBackupService {
       )
         throw this.ports.error(message('backup.import.errors.settings_changed'));
     }
-    if (target && expectedPath) await checkDestination();
+    if (target && preview) await checkDestination();
     // Consume existing siblings once, preserving intentional repeated entries in the backup.
     const siblings = new Map<string, BookmarkNode[]>();
     const take = async (parentId: string, title: string, url?: string) => {
@@ -278,7 +280,7 @@ export class BackupService implements IBackupService {
       if (settings) report.settings = true;
       if (background !== undefined) report.background = true;
     } catch (error) {
-      if (expectedPath && !report.bookmarks && !report.folders && !report.images) throw error;
+      if (preview && !report.bookmarks && !report.folders && !report.images) throw error;
       report.error = message('backup.import.errors.interrupted', {
         error: this.ports.errorText(error),
       });

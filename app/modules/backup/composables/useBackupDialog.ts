@@ -4,10 +4,10 @@ import { LocalizedError, errorMessage } from '../../../common/i18n/errors';
 import { type MessageText } from '../../../common/i18n/contracts';
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue';
 
-import { folderOptionLabels, folderTrail } from '../../bookmarks/folders';
+import { localizedFolderLabels } from '../../bookmarks/folders';
 
 import { allBackupSections, type BackupSelection } from '../entities/models';
-import type { FolderChoice, FolderIdentity } from '../../bookmarks';
+import type { FolderChoice } from '../../bookmarks';
 import type { ImportData, ImportReport, PreparedExport } from '../entities/models';
 import type { Settings } from '../../settings';
 
@@ -25,7 +25,7 @@ export interface BackupDialogProps {
     id: string,
     expected: Settings,
     selection: BackupSelection,
-    expectedPath?: FolderIdentity[],
+    preview?: FolderChoice[],
   ) => Promise<ImportReport>;
   resetData: () => Promise<void>;
 }
@@ -82,7 +82,7 @@ export function useBackupDialog(
   const fileInput = ref<HTMLInputElement>(),
     heading = ref<HTMLElement>(),
     homeAction = ref<HTMLButtonElement>();
-  const folders = ref<FolderChoice[]>([]),
+  const folders = shallowRef<FolderChoice[]>([]),
     destination = ref(props.rootId ?? '');
   const prepared = shallowRef<PreparedExport>();
   const transferData = computed(() =>
@@ -90,7 +90,7 @@ export function useBackupDialog(
   );
   const data = shallowRef<ImportData>(),
     expected = shallowRef<Settings>();
-  const folderLabels = computed(() => folderOptionLabels(folders.value));
+  const folderLabels = computed(() => localizedFolderLabels(folders.value, t));
   const selection = ref<BackupSelection>({ ...allBackupSections });
   const options = [
     {
@@ -307,11 +307,6 @@ export function useBackupDialog(
     error.value = '';
     status.value = message('backup.import.status.importing');
     try {
-      const expectedPath = needsDestination.value
-        ? folderTrail(folders.value, destination.value)
-        : undefined;
-      if (needsDestination.value && !expectedPath?.length)
-        throw new LocalizedError(message('backup.import.errors.destination_unavailable'));
       const report = await props.importData(
         data.value,
         destination.value,
@@ -319,7 +314,7 @@ export function useBackupDialog(
         {
           ...selection.value,
         },
-        expectedPath,
+        needsDestination.value ? folders.value : undefined,
       );
       status.value = joinMessages([
         report.bookmarks
@@ -362,8 +357,15 @@ export function useBackupDialog(
       data.value = undefined;
     } catch (cause) {
       status.value = '';
-      error.value = errorMessage(cause);
+      const reason = errorMessage(cause);
+      error.value = reason;
       if (needsDestination.value) {
+        if (
+          typeof reason !== 'string' &&
+          'key' in reason &&
+          reason.key === 'folders.errors.destination_changed'
+        )
+          destination.value = '';
         await loadFolders();
         if (!destination.value && !folderError.value)
           error.value = message('folders.errors.destination_changed');

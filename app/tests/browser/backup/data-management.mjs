@@ -150,6 +150,28 @@ async function check(name, { exec, until, key, resize, shot }) {
     'window.home=(await api.bookmarks.create({parentId:duplicateFolders[0].id,title:"Home"})).id;',
   );
   const simple = { version: 3, entries: [{ title: 'Test entry', url: 'https://audit.invalid/' }] };
+  // A new literal suffix can take over the preview label without moving the selected folder.
+  await chooseBackup(exec, simple);
+  await until('return !!document.querySelector("#import-destination");');
+  await exec(`const e=document.querySelector("#import-destination");
+    window.conflict=await api.bookmarks.create({parentId:duplicateFolders[1].parentId,title:"Import target (3)"});
+    e.value=duplicateFolders[1].id;e.dispatchEvent(new Event("change",{bubbles:true}));`);
+  await dataClick(exec, 'Импортировать');
+  await until(
+    'return document.querySelector(".data-management [role=alert]")?.textContent.includes("Выберите папку заново")&&!document.querySelector("#import-destination").disabled;',
+  );
+  assert.equal(await exec('return document.querySelector("#import-destination").value;'), '');
+  assert.deepEqual(await exec('return api.bookmarks.getChildren(duplicateFolders[1].id);'), []);
+  await exec(`const e=document.querySelector("#import-destination");
+    e.value=conflict.id;e.dispatchEvent(new Event("change",{bubbles:true}));`);
+  await dataClick(exec, 'Импортировать');
+  await until('return !!document.querySelector(".result-stats");');
+  assert.deepEqual(
+    await exec('return (await api.bookmarks.getChildren(conflict.id)).map(row=>row.url);'),
+    [simple.entries[0].url],
+  );
+  await exec('await api.bookmarks.removeTree(conflict.id);');
+  await reopenData(exec, until);
   for (const duringRead of [false, true]) {
     await chooseBackup(exec, simple);
     await until('return !!document.querySelector("#import-destination");');
