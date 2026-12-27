@@ -1164,6 +1164,7 @@ function backupFixture(f: ReturnType<typeof fixture>, create: BookmarksDataPort[
     },
   });
   const backup = new BackupService({
+    supportsAboutPages: false,
     source: {
       rootId: folder.id,
       rootNode: async () => folder,

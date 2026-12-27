@@ -71,6 +71,9 @@ describe('complete backup contract', () => {
     ['chrome://settings', 'chrome://settings/'],
     ['chrome://HISTORY?q=a#top', 'chrome://history/?q=a#top'],
     ['chrome://settings/privacy?x=1#item', 'chrome://settings/privacy?x=1#item'],
+    ['file:///tmp/a/../report.pdf', 'file:///tmp/report.pdf'],
+    ['file:///C:/Тест.pdf', 'file:///C:/%D0%A2%D0%B5%D1%81%D1%82.pdf'],
+    ['file:///C:/Manual%20v2.pdf?x=1#part', 'file:///C:/Manual%20v2.pdf?x=1#part'],
   ])('canonicalizes %s before matching or creating a native bookmark', async (url, expected) => {
     const data = { entries: [{ title: 'Native', url }] };
     const result = { entries: [{ title: 'Native', url: expected }] };

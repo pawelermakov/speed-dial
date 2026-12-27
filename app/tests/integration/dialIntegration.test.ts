@@ -1194,6 +1194,42 @@ describe('full backup resources and explicit destination', () => {
     });
     expect((await api.getChildren(target)).map((node) => node.title)).toEqual(['One']);
   });
+  it('skips Firefox pages in Chromium without interrupting the import or duplicating retries', async () => {
+    vi.stubEnv('BROWSER', 'chrome');
+    try {
+      fixture = createDialFixture(db, settingsPort, api, rootPort);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    await setup();
+    const target = fixture.bookmarks.source.rootId!;
+    const firefox = { title: 'Preferences', url: 'about:preferences' };
+    const local = { title: 'File', url: 'file:///tmp/a/../report.pdf' };
+    const next = { title: 'Next', url: 'https://next.invalid/' };
+    const data = parseImport(
+      JSON.stringify({
+        version: 3,
+        entries: [firefox, local, next, { title: 'Work', children: [firefox, next] }],
+      }),
+    );
+    const restore = () => fixture.backup.importData(data, target);
+    const first = await restore();
+    expect(first).toMatchObject({ bookmarks: 3, folders: 1 });
+    expect(first.warnings).toHaveLength(2);
+    expect(formatMessage(first.warnings[0]!)).toContain('Preferences');
+    const rows = await api.getChildren(target);
+    expect(rows.map((row) => row.url)).toEqual(['file:///tmp/report.pdf', next.url, undefined]);
+    const children = await api.getChildren(rows[2]!.id);
+    expect(children.map((row) => row.url)).toEqual([next.url]);
+    expect(await restore()).toEqual({
+      bookmarks: 0,
+      folders: 0,
+      images: 0,
+      warnings: first.warnings,
+    });
+    expect(await api.getChildren(target)).toEqual(rows);
+    expect(await api.getChildren(rows[2]!.id)).toEqual(children);
+  });
   it('restores a mixed native backup in order and safely skips excluded source entries', async () => {
     await setup();
     const parentId = fixture.bookmarks.source.rootId!;

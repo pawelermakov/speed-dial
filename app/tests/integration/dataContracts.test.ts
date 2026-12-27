@@ -24,6 +24,7 @@ describe('versioned append import validation', () => {
     'javascript:alert(1)',
     'data:text/html,x',
     'file://server/share',
+    'file:///a/..//server/share',
     'chrome://quit/',
     'about:blank',
     'https://user:pass@example.com',

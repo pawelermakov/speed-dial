@@ -5,6 +5,7 @@ import type { MessageText } from '../../../common/i18n/contracts';
 import type { BackupSelection, ImportData, ImportReport } from '../entities/models';
 
 export interface BackupPorts {
+  supportsAboutPages: boolean;
   source: {
     readonly rootId: string | null;
     rootNode(): Promise<BookmarkNode>;

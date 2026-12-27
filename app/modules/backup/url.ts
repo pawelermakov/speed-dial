@@ -26,11 +26,16 @@ export function backupBookmarkUrl(value: unknown): string {
         if (!url.pathname) url.pathname = '/';
         return url.href;
       }
+      if (url.protocol === 'about:' && firefoxPages.has(url.pathname.toLowerCase()))
+        return url.href;
+      // Only local paths, including after URL parsing resolves dot segments.
       if (
-        (url.protocol === 'about:' && firefoxPages.has(url.pathname.toLowerCase())) ||
-        (url.protocol === 'file:' && /^file:\/\/\/[^/]/i.test(value) && !url.hostname)
+        url.protocol === 'file:' &&
+        !url.hostname &&
+        /^file:\/\/\/[^/]/i.test(value) &&
+        /^\/[^/]/.test(url.pathname)
       )
-        return value;
+        return url.href;
     }
   }
   throw new LocalizedError(message('backup.validation.unsupported_bookmark_url'));

@@ -189,6 +189,13 @@ export class BackupService implements IBackupService {
       return index < 0 ? undefined : nodes.splice(index, 1)[0];
     };
     const add = async (row: BackupBookmark, folder?: FolderIdentity) => {
+      // Chromium rewrites Firefox about: URLs to unrelated chrome: pages on create.
+      if (includeBookmarks && !this.ports.supportsAboutPages && /^about:/i.test(row.url)) {
+        report.warnings.push(
+          message('backup.export.warnings.unsupported_bookmark_url', { item_name: row.title }),
+        );
+        return;
+      }
       const parentId = folder?.id ?? destination;
       const existing = await take(parentId, row.title, row.url);
       if (!existing && !includeBookmarks) {

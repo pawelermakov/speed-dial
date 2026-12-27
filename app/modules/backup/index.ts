@@ -15,6 +15,7 @@ export interface BackupDependencies {
 
 export function New({ bookmarks, settings, appearance }: BackupDependencies) {
   return new BackupService({
+    supportsAboutPages: import.meta.env.BROWSER !== 'chrome',
     source: bookmarks.source,
     cache: bookmarks.actions.restoreAsset.bind(bookmarks.actions),
     data: bookmarks.data,
